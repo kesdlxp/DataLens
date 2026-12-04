@@ -1,0 +1,444 @@
+"""图表构建层：每个函数返回一个 matplotlib Figure，供界面嵌入或导出。"""
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("QT_API", "PySide6")
+
+import platform
+
+import numpy as np
+import pandas as pd
+import matplotlib
+
+matplotlib.use("qtagg")
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
+from scipy import stats as sps  # noqa: E402
+
+# ---------- 统一视觉规范 ----------
+INK = "#1f2937"
+MUTED = "#6b7280"
+GRID = "#e5e7eb"
+PALETTE = ["#2563eb", "#f97316", "#059669", "#c026d3", "#dc2626", "#0891b2", "#65a30d", "#7c3aed"]
+BG = "#ffffff"
+
+matplotlib.rcParams.update(
+    {
+        "figure.facecolor": BG,
+        "axes.facecolor": BG,
+        "savefig.facecolor": BG,
+        "axes.edgecolor": GRID,
+        "axes.labelcolor": INK,
+        "text.color": INK,
+        "xtick.color": MUTED,
+        "ytick.color": MUTED,
+        "axes.grid": True,
+        "grid.color": GRID,
+        "grid.linewidth": 0.7,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "font.size": 9.5,
+        "axes.titlesize": 11.5,
+        "axes.titleweight": "bold",
+        "legend.frameon": False,
+        "axes.unicode_minus": False,
+    }
+)
+_zh = ["PingFang SC", "Heiti SC", "Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "Arial"]
+matplotlib.rcParams["font.sans-serif"] = _zh
+
+
+def _fig(w=8.4, h=4.6, rows=1, cols=1, **kw) -> tuple[Figure, object]:
+    f = Figure(figsize=(w, h), layout="constrained")
+    axes = np.asarray(f.subplots(rows, cols, **kw), dtype=object)
+    axes = np.squeeze(axes)
+    if axes.ndim == 0:
+        return f, axes.item()
+    if axes.size == 1:
+        return f, axes[0]
+    return f, axes
+
+
+def _title(ax, t, sub=None):
+    """两行标题：副标题写进标题本身，布局系统会为它留位置，不会压到数据。"""
+    if sub:
+        ax.set_title(f"{t}\n{sub}", loc="left", pad=6, fontsize=10.2)
+    else:
+        ax.set_title(t, loc="left", pad=8)
+
+
+def _tidy_dates(ax, n=6):
+    """时间轴刻度太密时抽稀并旋转，避免标签互相压住。"""
+    import matplotlib.dates as mdates
+
+    ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=3, maxticks=n))
+    ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(ax.xaxis.get_major_locator()))
+    for lbl in ax.get_xticklabels():
+        lbl.set_fontsize(8.5)
+
+
+def new_canvas(fig: Figure) -> FigureCanvasQTAgg:
+    return FigureCanvasQTAgg(fig)
+
+
+# ================= 总览 =================
+def plot_overview(df: pd.DataFrame, kinds: dict, max_small: int = 6) -> Figure:
+    num = [c for c in df.columns if kinds.get(c) == "numeric"][:max_small]
+    miss = {c: int(df[c].isna().sum()) for c in df.columns}
+    f, axes = _fig(9.6, 6.4, 2, 2)
+    (a1, a2), (a3, a4) = axes
+
+    missing_cols = {k: v for k, v in miss.items() if v > 0}
+    if missing_cols:
+        a1.barh(list(missing_cols)[-12:], list(missing_cols.values())[-12:], color=PALETTE[0])
+    else:
+        a1.text(0.5, 0.5, "无缺失值", ha="center", va="center", transform=a1.transAxes, color=MUTED)
+        a1.set_xticks([]), a1.set_yticks([])
+    _title(a1, "缺失值分布", f"共 {len(missing_cols)} 列存在缺失")
+
+    cats = [c for c in df.columns if kinds.get(c) in ("category", "boolean")]
+    if cats:
+        c = cats[0]
+        vc = df[c].astype(str).value_counts().head(8)
+        a2.pie(vc.values, labels=vc.index, autopct="%1.0f%%", colors=PALETTE, textprops={"fontsize": 9},
+               wedgeprops={"width": 0.42, "edgecolor": "white"})
+        a2.grid(False)
+        _title(a2, f"类别构成：{c}")
+    else:
+        a2.axis("off")
+        _title(a2, "无类别列")
+
+    if num:
+        corr = df[num].corr(numeric_only=True)
+        im = a3.imshow(corr.values, vmin=-1, vmax=1, cmap="RdBu_r")
+        a3.set_xticks(range(len(num)), num, rotation=40, ha="right", fontsize=8)
+        a3.set_yticks(range(len(num)), num, fontsize=8)
+        a3.grid(False)
+        for i in range(len(num)):
+            for j in range(len(num)):
+                v = corr.values[i, j]
+                if np.isfinite(v):
+                    a3.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=7.5,
+                             color="white" if abs(v) > 0.6 else INK)
+        f.colorbar(im, ax=a3, fraction=0.046, pad=0.03)
+        _title(a3, "数值列相关矩阵")
+    else:
+        a3.axis("off")
+
+    if num:
+        for i, c in enumerate(num[:4]):
+            s = pd.to_numeric(df[c], errors="coerce").dropna()
+            a4.plot(s.values, lw=1.1, color=PALETTE[i], label=c)
+            a4.set_yscale("log") if s.min() > 0 else None
+        a4.legend(fontsize=8, ncols=2)
+        _title(a4, "数值列走势预览（按行序）")
+    return f
+
+
+# ================= 单变量观察 =================
+def plot_trend(x: pd.Series, band: pd.DataFrame, col: str, is_time: bool, outliers: pd.Series | None,
+               title: str = "变化情况") -> Figure:
+    f, axes = _fig(9.2, 5.0, 2, 1, sharex=True, height_ratios=[2.2, 1])
+    a1, a2 = axes[0], axes[1]
+    xs = pd.to_datetime(x) if is_time else x
+    a1.plot(xs, band["y"], color=MUTED, lw=0.9, alpha=0.85, label=col)
+    a1.plot(xs, band["mean"], color=PALETTE[0], lw=2.0, label="滑动均值")
+    a1.fill_between(xs, band["lower"], band["upper"], color=PALETTE[0], alpha=0.12, label="±2σ 带")
+    if outliers is not None:
+        ov = pd.to_numeric(band["y"], errors="coerce")
+        mask = outliers.to_numpy(bool)
+        a1.scatter(xs[mask], ov[mask], s=26, color=PALETTE[5], zorder=5, label="异常点")
+    _title(a1, f"{title}：{col}")
+    a1.legend(fontsize=8, ncols=4, loc="upper left", framealpha=0.92, edgecolor=GRID)
+
+    dev = (pd.to_numeric(band["y"], errors="coerce") - band["mean"])
+    a2.plot(xs, dev, color=PALETTE[2], lw=1.0)
+    a2.axhline(0, color=GRID, lw=1)
+    _title(a2, "相对滑动均值的偏离（看趋势拐点与异常）")
+    if is_time:
+        _tidy_dates(a1)
+        _tidy_dates(a2)
+    return f
+
+
+def plot_distribution(s: pd.Series, col: str, bounds: tuple[float, float] | None, desc: dict) -> Figure:
+    f, axes = _fig(9.2, 4.4, 1, 2, width_ratios=[2.2, 1])
+    a1, a2 = axes[0], axes[1]
+    v = s.dropna()
+    a1.hist(v, bins=min(60, max(12, int(np.sqrt(len(v))))), color=PALETTE[0], alpha=0.75, density=True)
+    try:
+        v.astype(float).plot.kde(ax=a1, color=PALETTE[1], lw=1.8, grid=False)
+    except Exception:
+        pass
+    if bounds and np.isfinite(bounds[0]):
+        a1.axvline(bounds[0], color=PALETTE[5], ls="--", lw=1.2)
+        a1.axvline(bounds[1], color=PALETTE[5], ls="--", lw=1.2, label="异常判据边界")
+        a1.legend(fontsize=8)
+    _title(a1, f"分布与范围：{col}",
+           f"P5={desc.get('P5', float('nan')):.4g}  中位数={desc.get('中位数', float('nan')):.4g}  P95={desc.get('P95', float('nan')):.4g}")
+
+    bp = a2.boxplot(v, vert=True, patch_artist=True, widths=0.45,
+                    flierprops={"marker": "o", "ms": 4, "mfc": PALETTE[5], "mec": PALETTE[5]})
+    for b in bp["boxes"]:
+        b.set(facecolor="#eff6ff", edgecolor=PALETTE[0])
+    for m in bp["medians"]:
+        m.set(color=PALETTE[1], lw=2)
+    a2.set_xticks([])
+    _title(a2, "箱线图")
+    return f
+
+
+def plot_range_profile(s: pd.Series, col: str) -> Figure:
+    """范围与百分位剖面。"""
+    v = s.dropna().astype(float)
+    f, a = _fig(9.2, 3.4)
+    ps = np.arange(1, 100)
+    a.plot(ps, np.percentile(v, ps), color=PALETTE[0], lw=2)
+    a.fill_between([0, 100], v.quantile(0.25), v.quantile(0.75), color=PALETTE[0], alpha=0.1, label="IQR 区间")
+    a.axhline(v.median(), color=PALETTE[1], ls="--", lw=1.2, label="中位数")
+    a.set_xlabel("百分位 (%)")
+    a.set_ylabel(col)
+    a.legend(fontsize=8.5)
+    _title(a, f"百分位剖面：{col}", f"极差 {v.max()-v.min():.4g}，90% 的数据落在 {v.quantile(0.05):.4g} ~ {v.quantile(0.95):.4g}")
+    return f
+
+
+# ================= 对比分析 =================
+def plot_group_compare(df: pd.DataFrame, col: str, by: str, kind: str = "box") -> Figure:
+    groups = sorted(df[by].astype(str).unique())[:12]
+    data = [pd.to_numeric(df.loc[df[by].astype(str) == g, col], errors="coerce").dropna().values for g in groups]
+    f, a = _fig(9.2, 4.6)
+    if kind == "violin":
+        parts = a.violinplot(data, showmeans=True, widths=0.85)
+        for i, pc in enumerate(parts["bodies"]):
+            pc.set_facecolor(PALETTE[i % len(PALETTE)])
+            pc.set_alpha(0.55)
+        parts["cmeans"].set_color(INK)
+    elif kind == "bar":
+        means = [np.mean(d) if len(d) else np.nan for d in data]
+        sds = [np.std(d, ddof=1) if len(d) > 1 else 0 for d in data]
+        a.bar(groups, means, yerr=sds, capsize=4, color=PALETTE[: len(groups)], alpha=0.85)
+    else:
+        bp = a.boxplot(data, tick_labels=groups, patch_artist=True,
+                       flierprops={"marker": "+", "ms": 6, "mew": 1, "mec": MUTED})
+        for i, b in enumerate(bp["boxes"]):
+            b.set(facecolor=PALETTE[i % len(PALETTE)] + "22", edgecolor=PALETTE[i % len(PALETTE)], lw=1.3)
+        for m in bp["medians"]:
+            m.set(color=INK, lw=1.8)
+    a.set_ylabel(col)
+    _title(a, f"分组对比：{col} × {by}", "箱体=四分位区间，须=1.5×IQR")
+    return f
+
+
+def plot_column_compare(df: pd.DataFrame, cols: list[str], x: pd.Series | None, is_time: bool, how: str) -> Figure:
+    # 注意：热力图的坐标范围不能和折线图共享 x 轴，否则日期轴会被改写成 0..n
+    f, axes = _fig(9.2, 6.6, 3, 1, height_ratios=[1.9, 1.9, 1.6])
+    a1, a2, a3 = axes[0], axes[1], axes[2]
+    xs = pd.to_datetime(x) if (is_time and x is not None) else (x if x is not None else np.arange(len(df)))
+    for i, c in enumerate(cols[:8]):
+        s = pd.to_numeric(df[c], errors="coerce")
+        a1.plot(xs, s, lw=1.4, color=PALETTE[i % len(PALETTE)], label=c)
+        a2.plot(xs, _normalize(s, how), lw=1.4, color=PALETTE[i % len(PALETTE)], label=c)
+    a1.legend(fontsize=8, ncols=min(len(cols), 4), loc="upper left", framealpha=0.92, edgecolor=GRID)
+    _title(a1, "原始量级对比", "量级差异大时看不出结构")
+    _title(a2, f"归一化后对比（{how}）", "把不同量纲放到同一尺度上比较形态")
+    a2.legend(fontsize=8, ncols=min(len(cols), 4), loc="upper left", framealpha=0.92, edgecolor=GRID)
+    if is_time:
+        _tidy_dates(a1)
+        _tidy_dates(a2)
+
+    sub = df[cols].apply(pd.to_numeric, errors="coerce")
+    corr = sub.corr()
+    im = a3.imshow(corr.values, vmin=-1, vmax=1, cmap="RdBu_r")
+    a3.set_xticks(range(len(cols)), cols, rotation=45, ha="right", fontsize=8)
+    a3.set_yticks(range(len(cols)), cols, fontsize=8)
+    a3.grid(False)
+    for i in range(len(cols)):
+        for j in range(len(cols)):
+            a3.text(j, i, f"{corr.values[i, j]:.2f}", ha="center", va="center", fontsize=7,
+                    color="white" if abs(corr.values[i, j]) > 0.6 else INK)
+    _title(a3, "相关矩阵")
+    return f
+
+
+def plot_period_compare(pc: pd.DataFrame, col: str, mode: str) -> Figure:
+    f, axes = _fig(9.2, 5.2, 2, 1, sharex=True, height_ratios=[1.6, 1])
+    a1, a2 = axes[0], axes[1]
+    p = pc["period"]
+    a1.plot(p, pc[col], marker="o", ms=4, color=PALETTE[0], lw=1.6, label=f"{col} 均值")
+    a1.plot(p, pc["对比基期"], ls="--", color=MUTED, lw=1.2, label=mode + "基期")
+    _title(a1, f"时间聚合与{mode}")
+    a1.legend(fontsize=8, framealpha=0.92, edgecolor=GRID)
+    colors = [PALETTE[2] if (r or 0) >= 0 else PALETTE[5] for r in pc["变化率"].fillna(0)]
+    a2.bar(p, pc["变化率"] * 100, color=colors, alpha=0.85)
+    a2.axhline(0, color=INK, lw=0.8)
+    a2.set_ylabel("变化率 (%)")
+    _title(a2, f"{mode}变化率")
+    _tidy_dates(a1)
+    _tidy_dates(a2)
+    return f
+
+
+# ================= 回归建模 =================
+def plot_fit(model, scatter: pd.DataFrame, x_col: str, y_col: str) -> Figure:
+    f, axes = _fig(6.6, 6.6, 2, 1)
+    a1, a2 = axes[0], axes[1]
+    if model.curve is None:
+        # 多元模型没有单一自变量曲线，改用"实际 vs 拟合"图
+        yv = pd.to_numeric(scatter[y_col], errors="coerce")
+        fitv = model.residual["fitted"].to_numpy()
+        a1.scatter(fitv, yv.to_numpy(), s=18, color=PALETTE[0], alpha=0.5, edgecolor="white", linewidth=0.4)
+        lim = [min(np.nanmin(fitv), np.nanmin(yv)), max(np.nanmax(fitv), np.nanmax(yv))]
+        a1.plot(lim, lim, color=PALETTE[1], lw=1.6, ls="--", label="理想 45° 线")
+        a1.set_xlabel("模型拟合值")
+        a1.set_ylabel(y_col)
+        _title(a1, "实际值 vs 拟合值", model.equation[:52])
+        a1.legend(fontsize=8)
+    else:
+        x = pd.to_numeric(scatter[x_col], errors="coerce")
+        y = pd.to_numeric(scatter[y_col], errors="coerce")
+        a1.scatter(x, y, s=18, color=MUTED, alpha=0.5, edgecolor="white", linewidth=0.4, label="样本点")
+        a1.fill_between(model.curve["x"], model.curve["lo"], model.curve["hi"], color=PALETTE[0], alpha=0.15,
+                        label="95% 置信带")
+        a1.plot(model.curve["x"], model.curve["fit"], color=PALETTE[0], lw=2.2, label="拟合曲线")
+        a1.set_xlabel(x_col)
+        a1.set_ylabel(y_col)
+        _title(a1, f"{model.name}拟合", model.equation[:52])
+        a1.legend(fontsize=8, loc="upper left", framealpha=0.92, edgecolor=GRID)
+
+    r = model.residual
+    if r is not None:
+        q = r["resid"].quantile([0.01, 0.99])
+        a2.scatter(r["fitted"], r["resid"], s=16, color=PALETTE[3], alpha=0.55)
+        a2.axhline(0, color=INK, lw=0.9)
+        a2.axhspan(q.iloc[0], q.iloc[1], color=PALETTE[3], alpha=0.06)
+        a2.set_xlabel("拟合值")
+        a2.set_ylabel("残差")
+        _title(a2, "残差 vs 拟合值", "随机散布在 0 附近 = 模型合理")
+    return f
+
+
+def plot_validation(model) -> Figure:
+    f, axes = _fig(6.6, 6.6, 2, 1)
+    a1, a2 = axes[0], axes[1]
+    r = model.residual
+    if r is not None:
+        res = r["resid"].dropna().astype(float)
+        (osm, osr), (slope, intercept, r_) = sps.probplot(res, dist="norm")
+        a1.scatter(osm, osr, s=16, color=PALETTE[0], alpha=0.6)
+        a1.plot(osm, slope * osm + intercept, color=PALETTE[1], lw=1.6)
+        a1.set_xlabel("理论分位数")
+        a1.set_ylabel("残差分位数")
+        _title(a1, "残差 Q-Q 图", f"贴合直线=近似正态（Shapiro p={model.diagnostics.get('shapiro_p', float('nan')):.3g}）")
+
+    m = model.metrics
+    labels = ["R²", "调整 R²", "CV R²"]
+    vals = [m.get("r2_level", m.get("r2", np.nan)), m.get("adj_r2", np.nan), m.get("cv_r2", np.nan)]
+    a2.barh(labels, vals, color=[PALETTE[0], PALETTE[1], PALETTE[2]], alpha=0.85)
+    a2.set_xlim(0, 1)
+    for i, v in enumerate(vals):
+        if np.isfinite(v):
+            a2.text(min(v, 0.97), i, f" {v:.3f}", va="center", fontsize=9, color=INK)
+    a2.set_xlabel("")
+    _title(a2, "拟合优度与复杂度",
+           f"RMSE={m.get('rmse_level', m.get('rmse', float('nan'))):.4g}　AIC={m.get('aic', float('nan')):.1f}　"
+           f"BIC={m.get('bic', float('nan')):.1f}　参数={m.get('params', 0)}")
+    return f
+
+
+def plot_equation_rank(results: list) -> Figure:
+    f, a = _fig(9.2, 0.42 * len(results) + 1.9)
+    names, r2s, cvs = [], [], []
+    for m in results[:12]:
+        names.append(f"{m.equation[:64]}  [{','.join(m.predictors)}]")
+        r2s.append(m.metrics.get("r2_level", m.metrics.get("r2", np.nan)))
+        cvs.append(m.metrics.get("cv_r2", m.metrics.get("r2", np.nan)))
+    y = np.arange(len(names))
+    a.barh(y - 0.19, r2s, height=0.36, color=PALETTE[0], alpha=0.85, label="R²")
+    a.barh(y + 0.19, cvs, height=0.36, color=PALETTE[2], alpha=0.85, label="交叉验证 R²")
+    a.set_yticks(y, names, fontsize=7.6)
+    a.invert_yaxis()
+    a.set_xlim(0, 1)
+    a.legend(fontsize=8.5)
+    _title(a, "候选关系方程排序", "R² 高但交叉验证 R² 明显下降 = 过拟合，应降级选择")
+    return f
+
+
+def plot_logit_validation(model) -> Figure:
+    """二分类模型验证：ROC 与混淆矩阵（两栏，避免在窄面板里挤成三行）。"""
+    f, axes = _fig(7.6, 3.6, 1, 2, width_ratios=[1.3, 1])
+    a1, a2 = axes[0], axes[1]
+    m = model.metrics
+    roc = model.roc
+    if roc is not None:
+        a1.plot(roc["fpr"], roc["tpr"], color=PALETTE[0], lw=2)
+        a1.fill_between(roc["fpr"], roc["tpr"], color=PALETTE[0], alpha=0.12)
+        a1.plot([0, 1], [0, 1], ls="--", color=MUTED, lw=1, label="随机猜测 AUC=0.5")
+        ks = roc.loc[roc["ks"].idxmax()]
+        a1.scatter([ks["fpr"]], [ks["tpr"]], color=PALETTE[5], zorder=5,
+                   label=f"KS 点 ({ks['fpr']:.2f}, {ks['tpr']:.2f})")
+        a1.set_xlabel("假正率 FPR")
+        a1.set_ylabel("真正率 TPR")
+        a1.legend(fontsize=7.5, loc="lower right", framealpha=0.92, edgecolor=GRID)
+        _title(a1, "ROC 曲线",
+               f"训练 AUC={m.get('auc', float('nan')):.3f}　CV AUC={m.get('cv_auc', float('nan')):.3f}　KS={m.get('ks', float('nan')):.3f}")
+
+    conf = model.confusion
+    if conf is not None:
+        vals = conf.to_numpy(float)
+        a2.imshow(vals, cmap="Blues")
+        a2.set_xticks(range(conf.shape[1]), conf.columns, fontsize=8)
+        a2.set_yticks(range(conf.shape[0]), conf.index, fontsize=8)
+        a2.grid(False)
+        total = vals.sum() or 1
+        for i in range(vals.shape[0]):
+            for j in range(vals.shape[1]):
+                a2.text(j, i, f"{int(vals[i, j]):,}\n({vals[i, j]/total:.1%})", ha="center", va="center",
+                        fontsize=8.5, color="white" if vals[i, j] > vals.max() * 0.6 else INK)
+        _title(a2, "混淆矩阵（阈值 0.5）",
+               f"准确率={m.get('accuracy', float('nan')):.1%}　Brier={m.get('brier', float('nan')):.4f}")
+    return f
+
+
+def plot_odds(model) -> Figure:
+    """优势比森林图：多元 Logistic 的"拟合图"位置用它更 informative。"""
+    rows = [c for c in model.coef if c.term != "截距"]
+    # 面板高度有限，只展示 |z| 最大的 8 项，并把冗长的独热标签压缩到 18 字符
+    rows = sorted(rows, key=lambda c: -abs(c.t))[:8]
+    f, a = _fig(6.6, max(2.6, 0.42 * len(rows) + 1.2))
+    if not rows:
+        return f
+    ys = np.arange(len(rows))
+    ors = np.array([np.exp(c.value) for c in rows])
+    los = np.array([np.exp(c.value - 1.96 * c.std_err) for c in rows])
+    his = np.array([np.exp(c.value + 1.96 * c.std_err) for c in rows])
+    for i, r in enumerate(rows):
+        col = PALETTE[2] if r.p < 0.05 else MUTED
+        a.plot([los[i], his[i]], [ys[i], ys[i]], color=col, lw=1.4, solid_capstyle="butt")
+        a.plot([los[i], los[i]], [ys[i] - 0.12, ys[i] + 0.12], color=col, lw=1.2)
+        a.plot([his[i], his[i]], [ys[i] - 0.12, ys[i] + 0.12], color=col, lw=1.2)
+    a.scatter(ors, ys, c=[PALETTE[2] if r.p < 0.05 else MUTED for r in rows], s=34, zorder=5)
+    a.axvline(1, color=PALETTE[5], ls="--", lw=1.2)
+    a.set_yticks(ys, [short(r.term) for r in rows], fontsize=8)
+    a.set_xscale("symlog", linthresh=0.01)
+    a.invert_yaxis()
+    a.set_xlabel("优势比 OR = exp(系数)（对数刻度）")
+    _title(a, "优势比与 95% 置信区间", "绿色=参数显著(p<0.05)；区间跨过 1 即不显著")
+    return f
+
+
+def short(term: str, n: int = 20) -> str:
+    """独热项标签太长，森林图里改成"取值｜列名"的紧凑写法。"""
+    if "=" in term:
+        col, lvl = term.split("=", 1)
+        return f"{lvl[:12]}｜{col[:8]}"
+    return term[:n]
+
+
+def _normalize(s: pd.Series, how: str) -> pd.Series:
+    if how == "z-score":
+        sd = s.std(ddof=1)
+        return (s - s.mean()) / sd if sd else s * 0
+    rng = s.max() - s.min()
+    return (s - s.min()) / rng if rng else s * 0

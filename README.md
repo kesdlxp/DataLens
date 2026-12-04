@@ -1,0 +1,59 @@
+# DataLens — 数据分析与回归建模桌面软件
+
+面向"给定数据集 → 描述 → 对比 → 回归建模"的一体化桌面工具。列名不写死，单个 CSV / Excel / JSON、或整个同结构文件目录都能直接加载。已用两份真实数据验证：银行客户流失表（10,127 行）与上证 A 股日线面板（1095 个分文件）。
+
+## 运行
+
+```bash
+cd data-lens
+python3 -m pip install -r requirements.txt
+python3 run_data_lens.py                 # 打开后点「载入演示数据」即可体验完整流程
+python3 run_data_lens.py 你的数据.csv     # 直接带数据启动
+python3 run_data_lens.py 某个数据目录      # 多文件合并（如上证A股日线文件夹）
+```
+
+工具栏：打开数据 / 打开文件夹 / 载入演示数据 / 时序派生列 / 导出图表 / 深色浅色。
+
+## 自检
+
+```bash
+python3 tests/smoke_core.py   # 分析内核（不需要界面）
+python3 tests/smoke_ui.py     # 离屏跑通四个页签并截图到 artifacts/shots/
+python3 tests/smoke_real.py   # 用 data/samples 的两份真实数据走一遍界面，含 Logistic 与派生列
+python3 tests/smoke_dialogs.py # 驱动真实的文件/目录选择框：选中、确定、取消、空目录
+```
+
+文件与目录选择框使用 `QFileDialog` 的非原生面板（`DontUseNativeDialog`），因此可被脚本驱动，行为在 Windows / macOS / CI 上保持一致。
+
+## 打包成独立软件
+
+```bash
+pyinstaller --noconfirm --windowed --name DataLens \
+  --collect-all matplotlib --collect-all PySide6 \
+  --collect-subdata pandas --collect-subdata sklearn \
+  run_data_lens.py
+```
+
+Windows 得到 `dist/DataLens/DataLens.exe`，macOS 得到 `dist/DataLens/DataLens.app`。
+`.github/workflows/build.yml` 里配好了双平台自动打包（需要把本目录作为独立仓库推到 GitHub，或在本地分别执行上面的命令）。
+
+## 功能与作业要求的对应
+
+| 要求 | 位置 | 说明 |
+|---|---|---|
+| 1 加载数据 | `app/core/io.py` | 多编码嗅探（UTF-8 / GBK）、列类型自动推断、缺失值统计、数据字典；**目录级多文件合并**（文件名进分组列）；自动识别标识列（客户id）与疑似泄漏列（贝叶斯后验概率）并排除出模型池；混用日期格式安全解析 |
+| 2 变化 / 范围 / 异常 | 页签② `app/core/stats.py` | 滑动均值带、百分位剖面、箱线 / 小提琴；3σ、IQR、MAD、IsolationForest 四种判据可切换并联动高亮 |
+| 3 对比分析 | 页签③ | 分组对比（含 t / Mann-Whitney / ANOVA / Kruskal 检验）、多列归一化对比、时间段环比 / 同比 |
+| 4 回归与关系方程 | 页签④ `app/core/models.py` | 连续因变量：7 个模型族 × 任意自变量组合 + 二元/多元 + 逐步回归，输出 R² / 调整R² / 交叉验证R² / RMSE / AIC / BIC 与残差诊断（Q-Q、DW、Breusch-Pagan、VIF）。二分类因变量自动切 Logistic（Newton-Raphson），输出伪R²、AUC、KS、混淆矩阵、优势比森林图。类别自变量自动独热编码。**自动剔除与因变量近乎等价的"重复标签/派生列"**，避免 AUC=1 的假完美结果 |
+| 5 界面 | `app/ui/` | 三栏布局 + 顶部工具栏，浅 / 深色主题，图表可导出 PNG |
+| 6 AI 分工 | `docs/AI分工与实现过程.md` | PPT 直接可用的内容 |
+| 附加 | `app/core/derive.py` | 时序派生列：收益率、对数收益、一阶差分、滞后 1/5/20 期、20 期均线与波动率，支持按实体分组避免滞后跨行串行 |
+
+## 目录
+
+```
+app/core/    io 数据接入 · stats 描述与对比 · models 回归与Logistic · derive 时序派生 · plots 图表
+app/ui/      widgets 通用控件 · tabs 四个功能页 · shell 主窗口
+tests/       smoke_core 内核自检 · smoke_ui 界面自检 · smoke_real 真实数据界面自检
+data/        demo_sales.csv 演示数据 · samples/ 两份真实数据样本
+```

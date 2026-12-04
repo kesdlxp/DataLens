@@ -1,0 +1,247 @@
+"""按作业七条要求逐项体检。python3 tests/audit_features.py"""
+from __future__ import annotations
+
+import os
+import sys
+import traceback
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("MPLBACKEND", "agg")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+
+from app.core import derive as dv  # noqa: E402
+from app.core import io as dsio  # noqa: E402
+from app.core import models as mdl  # noqa: E402
+from app.core import stats as st  # noqa: E402
+
+SAMPLES = os.path.join(ROOT, "data", "samples")
+CREDIT = os.path.join(SAMPLES, "信用卡数据集.csv")
+ASHARE = os.path.join(SAMPLES, "上证A股")
+
+results: list[tuple[str, str, str]] = []
+
+
+def check(req: str, name: str, fn):
+    try:
+        detail = fn()
+        results.append((req, name, f"OK　{detail or ''}"))
+    except Exception as e:
+        results.append((req, name, f"FAIL　{type(e).__name__}: {str(e)[:120]}"))
+        traceback.print_exc(limit=2)
+
+
+def main() -> int:
+    credit = dsio.load_dataset(CREDIT)
+    ashare = dsio.load_folder(ASHARE)
+    demo_path = os.path.join(ROOT, "data", "demo_sales.csv")
+    if not os.path.exists(demo_path):
+        dsio.make_demo_dataset(demo_path)
+    demo = dsio.load_dataset(demo_path)
+
+    # ---------- 要求 1：加载数据 ----------
+    check("1 加载", "CSV(GBK) 单文件", lambda: credit.shape_text)
+    check("1 加载", "目录多文件合并", lambda: f"{ashare.shape_text}，分组={ashare.group_col}")
+    check("1 加载", "Excel 读写", lambda: _excel_roundtrip(ashare))
+    check("1 加载", "JSON 读写", lambda: _json_roundtrip(demo))
+    check("1 加载", "标识列/泄漏列识别", lambda: f"排除 {len(credit.suspect_cols)} 列")
+    check("1 加载", "混用日期格式", lambda: f"缺失 {ashare.info('日期').missing}")
+
+    # ---------- 要求 2：变化 / 范围 / 异常 ----------
+    check("2 变化", "时间轴趋势+滑动带", lambda: f"{len(st.rolling(ashare, '涨跌幅(%)', 20))} 行")
+    check("2 变化", "无时间列时按行序", lambda: f"{len(st.rolling(credit, '年龄', 5))} 行")
+    check("2 范围", "描述统计", lambda: f"极差 {st.describe(ashare, '收盘价(元)')['极差']:.2f}")
+    for m in st.OUTLIER_METHODS:
+        check("2 异常", m, lambda m=m: f"{st.detect_outliers(ashare, '涨跌幅(%)', m).count} 个")
+    check("2 异常", "异常记录表", lambda: f"{len(st.outlier_table(ashare, '涨跌幅(%)', st.detect_outliers(ashare, '涨跌幅(%)', 'MAD（稳健，抗污染）')))} 行")
+
+    # ---------- 要求 3：对比分析 ----------
+    check("3 对比", "分组对比表", lambda: f"{len(st.group_compare(ashare, '涨跌幅(%)', '简称'))} 组")
+    check("3 对比", "分组显著性检验", lambda: st.group_test(ashare, "涨跌幅(%)", "简称")["method"])
+    check("3 对比", "两组检验", lambda: st.group_test(credit, "年龄", "是否流失")["conclusion"][:24])
+    check("3 对比", "多列相关矩阵", lambda: f"{st.correlation(ashare, ['开盘价(元)', '收盘价(元)', '涨跌幅(%)']).shape}")
+    check("3 对比", "时间段环比", lambda: f"{len(st.period_compare(demo, '销售额', '日期', 'M', '环比'))} 期")
+    check("3 对比", "时间段同比", lambda: f"{len(st.period_compare(demo, '销售额', '日期', 'M', '同比'))} 期")
+    check("3 对比", "归一化", lambda: f"{st.normalize(pd.Series([1, 2, 100]), 'z-score').round(2).tolist()}")
+
+    # ---------- 要求 4：回归与关系方程 ----------
+    check("4 回归", "连续因变量方程搜索", lambda: f"{len(mdl.search_equations(demo, '销售额', ['访客数', '广告投入', '气温'], top=6))} 个方程")
+    check("4 回归", "类别自变量独热", lambda: _onehot(demo))
+    check("4 回归", "二分类自动切 Logistic", lambda: mdl.search_equations(credit, "是否流失", ["年龄", "月收入水平"], top=3)[0].kind)
+    check("4 回归", "Logistic 指标齐全", lambda: {
+        k: round(mdl.search_equations(credit, "是否流失", ["年龄", "月收入水平"], top=1)[0].metrics[k], 3)
+        for k in ("auc", "cv_auc", "pseudo_r2", "ks")
+    })
+    check("4 回归", "重复标签自动剔除", lambda: mdl.drop_target_clones(credit, "是否流失", ["消费评分（0-5）", "年龄"])[1])
+    check("4 回归", "残差诊断", lambda: {k: round(v, 3) for k, v in mdl.search_equations(demo, "销售额", ["气温"], top=1)[0].diagnostics.items() if k in ("shapiro_p", "durbin_watson", "bp_p")})
+    check("4 回归", "逐步回归(连续)", lambda: f"{len(mdl.forward_selection(demo, '销售额', ['访客数', '广告投入', '气温', '客单价']))} 步")
+    check("4 回归", "逐步回归(二分类)", lambda: f"{len(mdl.forward_selection(credit, '是否流失', ['年龄', '月收入水平', '累计使用月数']))} 步")
+    check("4 回归", "单变量模型族全覆盖", lambda: _families(demo))
+
+    # ---------- 要求 附加：时序派生 ----------
+    check("附加 派生", "分组派生不串行", lambda: _check_lag_no_leak(ashare))
+    check("附加 派生", "派生列数量", lambda: f"{sum('·' in c for c in dv.derive(ashare, ['收盘价(元)'], ['pct','diff','lag1','lag5','lag20','ma20','vol20','logret'], group_col='数据来源').names)} 列")
+
+    # ---------- 要求 5：界面（离屏驱动） ----------
+    check("5 界面", "主窗口四页", lambda: _ui_check())
+    check("5 界面", "导出图表", lambda: _export_check())
+    check("5 界面", "深色主题切换", lambda: _theme_check())
+
+    # ---------- 要求 7：独立软件 ----------
+    check("7 打包", "PyInstaller 可用", lambda: _pyinstaller_check())
+
+    width = max(len(r[1]) for r in results) + 2
+    for req in ["1 加载", "2 变化", "2 范围", "2 异常", "3 对比", "4 回归", "附加 派生", "5 界面", "7 打包"]:
+        rows = [r for r in results if r[0] == req]
+        if not rows:
+            continue
+        print(f"\n【{req}】")
+        for _, name, status in rows:
+            print(f"  {'✓' if status.startswith('OK') else '✗'} {name:<{width}} {status}")
+
+    bad = [r for r in results if r[2].startswith("FAIL")]
+    print(f"\n合计 {len(results)} 项，失败 {len(bad)} 项")
+    for _, name, status in bad:
+        print("  ✗", name, status)
+    return 1 if bad else 0
+
+
+def _onehot(ds):
+    m = mdl.fit_multi(ds, "销售额", ["促销", "渠道"])
+    if m is None:
+        raise AssertionError("类别自变量的多元模型未能拟合")
+    terms = [c.term for c in m.coef if "=" in c.term]
+    if len(terms) != 3:  # 促销 2 级→1 项，渠道 3 级→2 项
+        raise AssertionError(f"独热项数量异常：{terms}")
+    # 回归搜索在"纯类别自变量池"下也必须给出结果（历史上这里会被误判成标签克隆而清空）
+    res = mdl.search_equations(ds, "销售额", ["促销", "渠道"], top=5)
+    if not res:
+        raise AssertionError("纯类别自变量池下没有产出方程")
+    return f"{terms}；纯类别池仍产出 {len(res)} 个方程"
+
+
+def _families(ds):
+    ok = [f.key for f in mdl.SINGLE_FAMILIES if mdl.fit_single(ds, "销售额", "访客数", f.key)]
+    if len(ok) != len(mdl.SINGLE_FAMILIES):
+        raise AssertionError(f"只有 {len(ok)}/{len(mdl.SINGLE_FAMILIES)} 个模型族可拟合：{ok}")
+    # 自变量含负值时，对数/平方根/指数/幂必须被跳过而不是产出错误结果
+    skipped = [f.key for f in mdl.SINGLE_FAMILIES if mdl.fit_single(ds, "销售额", "气温", f.key) is None]
+    need = {"log", "sqrt", "exp", "power"}
+    if not need.issubset(set(skipped)):
+        raise AssertionError(f"负值自变量下未正确跳过：{skipped}")
+    return f"{len(ok)}/{len(mdl.SINGLE_FAMILIES)} 族可用；气温含负值时自动跳过 {sorted(skipped)}"
+
+
+def _excel_roundtrip(ds):
+    path = os.path.join(ROOT, "artifacts", "_audit.xlsx")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ds.df.head(500).to_excel(path, index=False)
+    back = dsio.load_dataset(path)
+    os.remove(path)
+    return f"{back.shape_text}（写500行读回）"
+
+
+def _json_roundtrip(ds):
+    path = os.path.join(ROOT, "artifacts", "_audit.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ds.df.head(300).to_json(path, orient="records", force_ascii=False)
+    back = dsio.load_dataset(path)
+    os.remove(path)
+    return f"{back.shape_text}，日期列={back.index_col}"
+
+
+def _check_lag_no_leak(ds):
+    new = dv.derive(ds, ["收盘价(元)"], ["lag1"], group_col=ds.group_col)
+    col = "收盘价(元)·滞后1期"
+    df = new.df
+    first_days = df.groupby(ds.group_col)["日期"].min()
+    bad = 0
+    for code, d in first_days.items():
+        v = df[(df[ds.group_col] == code) & (df["日期"] == d)][col].iloc[0]
+        if not pd.isna(v):
+            bad += 1  # 每组第一行的滞后值本应为空
+    if bad:
+        raise AssertionError(f"{bad} 只股票的首行滞后值非空，滞后可能跨实体串行")
+    n = int(df.groupby(ds.group_col)[col].apply(lambda s: int(s.isna().sum())).max())
+    return f"每组首行滞后为空（每组空值数≤{n}），未跨实体串行"
+
+
+def _ui_check():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.resize(1400, 860)
+    win.load_path(CREDIT)
+    app.processEvents()
+    tabs = win.tabs.count()
+    win.tabs.setCurrentIndex(3)
+    win.modeler.y.load_specific(win.ds, list(win.ds.numeric_cols) + list(win.ds.binary_cols), prefer="是否流失")
+    win.modeler.vars.load(win.ds, exclude="是否流失")
+    win.modeler.vars.set_all(True)
+    win.modeler.refresh()
+    app.processEvents()
+    n = win.modeler.eq_table.rowCount()
+    if n < 3:
+        raise AssertionError(f"回归页只给出 {n} 个方程")
+    return f"{tabs} 个页签，Logistic 方程 {n} 条"
+
+
+def _export_check():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.load_path(CREDIT)
+    win.tabs.setCurrentIndex(1)
+    win.observer.refresh()
+    out = os.path.join(os.path.dirname(win.ds.source), "图表导出_审计")
+    win.export_charts()
+    files = [f for f in os.listdir(os.path.dirname(win.ds.source)) if f.startswith("图表导出")]
+    newest = os.path.join(os.path.dirname(win.ds.source), sorted(files)[-1])
+    n = len(os.listdir(newest))
+    import shutil
+
+    shutil.rmtree(newest, ignore_errors=True)
+    if n == 0:
+        raise AssertionError("导出目录为空")
+    return f"{n} 张 PNG"
+
+
+def _theme_check():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.load_path(CREDIT)
+    win.toggle_theme()
+    dark = "background: #16181d" in win.styleSheet()
+    win.toggle_theme()
+    if not dark:
+        raise AssertionError("深色样式未生效")
+    return "浅/深可切换"
+
+
+def _pyinstaller_check():
+    import importlib.util
+    import shutil
+
+    found = importlib.util.find_spec("PyInstaller") is not None
+    exe = shutil.which("pyinstaller")
+    if not found:
+        raise AssertionError("未安装 PyInstaller（pip install pyinstaller 后可打包）")
+    hint = "" if exe else "；注意 pip --user 装的命令行入口不在 PATH，用 python -m PyInstaller 调用"
+    return f"模块可用{hint}"
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

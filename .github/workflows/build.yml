@@ -1,0 +1,62 @@
+name: 打包 Windows / macOS 可执行文件
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: DataLens-windows
+            exe: dist/DataLens/DataLens.exe
+          - os: macos-latest
+            artifact: DataLens-macos
+            exe: dist/DataLens/DataLens.app
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: 内核自检
+        run: python tests/smoke_core.py
+        env:
+          MPLBACKEND: agg
+      - name: 界面自检（离屏）
+        run: python tests/smoke_ui.py
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: 真实数据与选择框自检
+        run: |
+          python tests/smoke_real.py
+          python tests/smoke_dialogs.py
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: PyInstaller 打包
+        run: |
+          pyinstaller --noconfirm --windowed --name DataLens ^
+            --collect-all matplotlib --collect-all PySide6 ^
+            --collect-subdata pandas --collect-subdata sklearn ^
+            run_data_lens.py
+        shell: cmd
+        if: matrix.os == 'windows-latest'
+      - name: PyInstaller 打包 (mac)
+        run: |
+          pyinstaller --noconfirm --windowed --name DataLens \
+            --collect-all matplotlib --collect-all PySide6 \
+            --collect-subdata pandas --collect-subdata sklearn \
+            run_data_lens.py
+        if: matrix.os == 'macos-latest'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
