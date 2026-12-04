@@ -281,11 +281,26 @@ def plot_period_compare(pc: pd.DataFrame, col: str, mode: str) -> Figure:
 
 
 # ================= 回归建模 =================
-def plot_fit(model, scatter: pd.DataFrame, x_col: str, y_col: str) -> Figure:
+def _robust_ylim(y: pd.Series, curve: pd.DataFrame | None) -> tuple[float, float]:
+    """聚焦主分布的纵轴范围：用 P1/P99 而不是全极值，避免少数离群点把曲线压扁。"""
+    v = pd.to_numeric(y, errors="coerce").dropna()
+    lo, hi = float(v.quantile(0.01)), float(v.quantile(0.99))
+    if curve is not None:
+        lo = min(lo, float(curve["lo"].min()))
+        hi = max(hi, float(curve["hi"].max()))
+    pad = (hi - lo) * 0.06 or abs(hi) * 0.05 or 1.0
+    return lo - pad, hi + pad
+
+
+def plot_fit(model, scatter: pd.DataFrame, x_col: str, y_col: str, view: str = "focus") -> Figure:
+    """拟合图。view: focus=聚焦主分布（默认）| full=含全部离群点 | log=对数纵轴。
+
+    返回的 Figure 上带 clipped_note，说明有多少点被画到了边界。
+    """
     f, axes = _fig(6.6, 6.6, 2, 1)
     a1, a2 = axes[0], axes[1]
+    clipped_note = ""
     if model.curve is None:
-        # 多元模型没有单一自变量曲线，改用"实际 vs 拟合"图
         yv = pd.to_numeric(scatter[y_col], errors="coerce")
         fitv = model.residual["fitted"].to_numpy()
         a1.scatter(fitv, yv.to_numpy(), s=18, color=PALETTE[0], alpha=0.5, edgecolor="white", linewidth=0.4)
@@ -303,19 +318,40 @@ def plot_fit(model, scatter: pd.DataFrame, x_col: str, y_col: str) -> Figure:
                         label="95% 置信带")
         a1.plot(model.curve["x"], model.curve["fit"], color=PALETTE[0], lw=2.2, label="拟合曲线")
         a1.set_xlabel(x_col)
-        a1.set_ylabel(y_col)
+        a1.set_ylabel(y_col + ("（对数轴）" if view == "log" else ""))
         _title(a1, f"{model.name}拟合", model.equation[:52])
         a1.legend(fontsize=8, loc="upper left", framealpha=0.92, edgecolor=GRID)
+        if view == "log":
+            if (pd.to_numeric(y, errors="coerce").dropna() > 0).all() and (model.curve["fit"] > 0).all():
+                a1.set_yscale("log")
+                clipped_note = "对数轴下幂函数近似直线，曲线与点带同处一套尺度"
+            else:
+                view = "focus"  # 有非正值不能取对数，退回聚焦
+        if view == "focus":
+            lo, hi = _robust_ylim(y, model.curve)
+            out = (y < lo) | (y > hi)
+            a1.set_ylim(lo, hi)
+            if int(out.sum()):
+                # 被裁掉的点用三角标在边界上，明确告诉用户"这里还有 N 个点"
+                yy = np.where(y[out] > hi, hi, lo)
+                a1.scatter(x[out], yy, marker="^" , s=42, color=PALETTE[5], zorder=6,
+                           edgecolor="white", linewidth=0.6, label=f"超出显示范围 {int(out.sum())} 点")
+                a1.legend(fontsize=8, loc="upper left", framealpha=0.92, edgecolor=GRID)
+                clipped_note = f"另有 {int(out.sum())} 个极端点画在边界上（判据见页签②）"
+        elif view == "full":
+            a1.set_ylim(_robust_ylim(y, None)[0] * 0.9, float(pd.to_numeric(y, errors="coerce").max()) * 1.02)
 
     r = model.residual
     if r is not None:
         q = r["resid"].quantile([0.01, 0.99])
         a2.scatter(r["fitted"], r["resid"], s=16, color=PALETTE[3], alpha=0.55)
         a2.axhline(0, color=INK, lw=0.9)
-        a2.axhspan(q.iloc[0], q.iloc[1], color=PALETTE[3], alpha=0.06)
+        a2.axhspan(float(q.iloc[0]), float(q.iloc[1]), color=PALETTE[3], alpha=0.06)
         a2.set_xlabel("拟合值")
         a2.set_ylabel("残差")
         _title(a2, "残差 vs 拟合值", "随机散布在 0 附近 = 模型合理")
+    fig_note = clipped_note
+    f.clipped_note = fig_note          # 供界面写进说明面板
     return f
 
 

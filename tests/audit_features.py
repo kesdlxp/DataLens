@@ -89,12 +89,13 @@ def main() -> int:
     check("5 界面", "主窗口四页", lambda: _ui_check())
     check("5 界面", "导出图表", lambda: _export_check())
     check("5 界面", "深色主题切换", lambda: _theme_check())
+    check("5 图表", "拟合曲线与坐标轴同尺度", lambda: _curve_fills_axes(demo))
 
     # ---------- 要求 7：独立软件 ----------
     check("7 打包", "PyInstaller 可用", lambda: _pyinstaller_check())
 
     width = max(len(r[1]) for r in results) + 2
-    for req in ["1 加载", "2 变化", "2 范围", "2 异常", "3 对比", "4 回归", "附加 派生", "5 界面", "7 打包"]:
+    for req in ["1 加载", "2 变化", "2 范围", "2 异常", "3 对比", "4 回归", "附加 派生", "5 界面", "5 图表", "7 打包"]:
         rows = [r for r in results if r[0] == req]
         if not rows:
             continue
@@ -229,6 +230,34 @@ def _theme_check():
     if not dark:
         raise AssertionError("深色样式未生效")
     return "浅/深可切换"
+
+
+def _curve_fills_axes(ds):
+    """用户反馈：幂函数曲线像和坐标轴不是一套。量化标准=曲线纵向至少占轴高 25%。"""
+    from app.core import plots as P
+
+    m = mdl.fit_single(ds, "销售额", "访客数", "power")
+    pair = ds.df[["销售额", "访客数"]].dropna()
+    out = {}
+    for view in ("focus", "full", "log"):
+        fig = P.plot_fit(m, pair, "访客数", "销售额", view=view)
+        ax = fig.axes[0]
+        lo, hi = ax.get_ylim()
+        if view == "log":
+            import math as _m
+
+            frac = (_m.log(m.curve["fit"].max()) - _m.log(m.curve["fit"].min())) / (
+                _m.log(hi) - _m.log(lo))
+        else:
+            frac = (m.curve["fit"].max() - m.curve["fit"].min()) / (hi - lo)
+        out[view] = frac
+    if out["focus"] < 0.25:
+        raise AssertionError(f"聚焦模式下曲线只占轴高 {out['focus']:.1%}，仍然被压扁")
+    if out["full"] >= out["focus"]:
+        raise AssertionError(f"聚焦模式没有比全量模式更聚焦（{out['focus']:.2f} vs {out['full']:.2f}）")
+    clipped = getattr(P.plot_fit(m, pair, "访客数", "销售额", view="focus"), "clipped_note", "")
+    return (f"曲线占轴高 聚焦 {out['focus']:.0%} / 全量 {out['full']:.0%} / 对数 {out['log']:.0%}；"
+            f"{clipped or '无裁切'}")
 
 
 def _pyinstaller_check():

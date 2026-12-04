@@ -493,6 +493,15 @@ class ModelerTab(BaseTab):
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
+        vrow = QHBoxLayout()
+        vrow.addWidget(QLabel("纵轴"))
+        self.view = QComboBox()
+        self.view.addItems(["聚焦主分布（推荐）", "包含全部离群点", "对数轴"])
+        self.view.setToolTip("幂函数/指数这类模型主分布窄、尾部离群大，线性轴会把曲线压扁；"
+                             "聚焦模式按 P1–P99 定范围，超出的点标在边界上。")
+        vrow.addWidget(self.view)
+        vrow.addStretch(1)
+        rl.addLayout(vrow)
         self.fit_plot = PlotArea("选中方程后显示散点 + 拟合曲线 + 置信带")
         self.val_plot = PlotArea("模型验证：残差图与拟合优度")
         sp2 = QSplitter(Qt.Vertical)
@@ -514,6 +523,7 @@ class ModelerTab(BaseTab):
 
         self.go.clicked.connect(self.refresh)
         self.eq_table.currentCellChanged.connect(self._show_model)
+        self.view.currentIndexChanged.connect(self._rerender_view)
         self.y.currentIndexChanged.connect(lambda: self.vars.load(self.ds, exclude=self.y.currentText()))
         self.results: list[mdl.ModelResult] = []
 
@@ -597,10 +607,14 @@ class ModelerTab(BaseTab):
         m = self.results[row]
         frame = self.ds.df[[m.target] + list(m.predictors)].dropna()
         x_col = next((c for c in m.predictors if self.ds.info(c).is_numeric), m.predictors[0])
+        self._last_model = m
+        clip_note = ""
         if m.kind == "logit" and m.curve is None:
             self.fit_plot.show_figure(plt_.plot_odds(m))
         else:
-            self.fit_plot.show_figure(plt_.plot_fit(m, frame, x_col, m.target))
+            fig = plt_.plot_fit(m, frame, x_col, m.target, view=self._view_key())
+            clip_note = getattr(fig, "clipped_note", "")
+            self.fit_plot.show_figure(fig)
         self.val_plot.show_figure(
             plt_.plot_logit_validation(m) if m.kind == "logit" else plt_.plot_validation(m)
         )
@@ -642,7 +656,19 @@ class ModelerTab(BaseTab):
         self.explain.emit(
             f"<b>{m.equation}</b><br>{m.note + '<br>' if m.note else ''}"
             f"验证：原始尺度 R²={m.metrics.get('r2_level', m.metrics['r2']):.3f}，调整R²={m.metrics['adj_r2']:.3f}，"
-            f"5 折交叉验证 R²={m.metrics['cv_r2']:.3f}，RMSE={m.metrics['rmse']:.4g}，"
+            f"5 折交叉验证 R²={m.metrics['cv_r2']:.3f}，"
+            f"RMSE={m.metrics.get('rmse_level', m.metrics['rmse']):.4g}，"
             f"残差正态 Shapiro p={d.get('shapiro_p', float('nan')):.3g}，DW={dw:.2f}"
+            + (f"<br>{clip_note}" if clip_note else "")
             + ("<br><span style='color:#b45309'>⚠ " + "；".join(warn) + "</span>" if warn else "<br><span style='color:#047857'>✓ 各项诊断未见明显问题</span>")
         )
+
+    VIEW_KEYS = {"聚焦主分布（推荐）": "focus", "包含全部离群点": "full", "对数轴": "log"}
+
+    def _view_key(self) -> str:
+        return self.VIEW_KEYS.get(self.view.currentText(), "focus")
+
+    def _rerender_view(self):
+        row = self.eq_table.currentRow()
+        if row >= 0:
+            self._show_model(row)
