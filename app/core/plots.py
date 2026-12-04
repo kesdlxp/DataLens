@@ -535,6 +535,66 @@ def plot_returns(price: pd.Series, simple: pd.Series, logret: pd.Series) -> Figu
     return f
 
 
+LIGHT = dict(bg="#ffffff", fg=INK, grid=GRID, muted=MUTED)
+DARKP = dict(bg="#1d2026", fg="#e5e7eb", grid="#343a44", muted="#9ca3af")
+
+
+def set_rc_theme(dark: bool) -> None:
+    """让之后新建的 Figure 直接用当前主题的配色（同时更新模块级颜色常量）。"""
+    global INK, MUTED, GRID
+    pal = DARKP if dark else LIGHT
+    INK, MUTED, GRID = pal["fg"], pal["muted"], pal["grid"]
+    matplotlib.rcParams.update(
+        {
+            "figure.facecolor": pal["bg"],
+            "axes.facecolor": pal["bg"],
+            "savefig.facecolor": pal["bg"],
+            "axes.edgecolor": pal["grid"],
+            "axes.labelcolor": pal["fg"],
+            "text.color": pal["fg"],
+            "xtick.color": pal["muted"],
+            "ytick.color": pal["muted"],
+            "grid.color": pal["grid"],
+            "legend.labelcolor": pal["fg"],
+        }
+    )
+
+
+def restyle_figure(fig, dark: bool) -> None:
+    """把已画好的 Figure 换到另一套配色，避免深色界面里嵌着一块白板。
+
+    只重染"跟着主题走"的元素；热力图里为对比度手动设过的白色文字保持原样。
+    """
+    pal = DARKP if dark else LIGHT
+    fig.set_facecolor(pal["bg"])
+    for ax in fig.axes:
+        ax.set_facecolor(pal["bg"])
+        ax.title.set_color(pal["fg"])
+        ax.xaxis.label.set_color(pal["fg"])
+        ax.yaxis.label.set_color(pal["fg"])
+        for lbl in list(ax.get_xticklabels()) + list(ax.get_yticklabels()):
+            lbl.set_color(pal["muted"])
+        for spine in ax.spines.values():
+            spine.set_color(pal["grid"])
+        ax.tick_params(colors=pal["muted"])
+        for line in list(ax.get_xgridlines()) + list(ax.get_ygridlines()):
+            line.set_color(pal["grid"])
+        for t in ax.texts:
+            c = t.get_color()
+            # 不能拿"当前主题常量"去比：切主题时常量已经变过了，要按两套已知色值判断
+            if c in (LIGHT["fg"], DARKP["fg"]):
+                t.set_color(pal["fg"])
+            elif c in (LIGHT["muted"], DARKP["muted"]):
+                t.set_color(pal["muted"])
+        leg = ax.get_legend()
+        if leg is not None:
+            frame = leg.get_frame()
+            frame.set_facecolor(pal["bg"])
+            frame.set_edgecolor(pal["grid"])
+            for txt in leg.get_texts():
+                txt.set_color(pal["fg"])
+
+
 def _normalize(s: pd.Series, how: str) -> pd.Series:
     if how == "z-score":
         sd = s.std(ddof=1)

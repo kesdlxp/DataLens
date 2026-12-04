@@ -27,43 +27,132 @@ from ..core import io as dsio
 from .tabs import ComparatorTab, ModelerTab, ObserverTab, OverviewTab
 from .tvm_tab import TvmTab
 
-STYLE = """
-* { font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; font-size: 13px; }
-QMainWindow, QWidget { background: #f7f8fa; color: #1f2937; }
-QToolBar { background: #ffffff; border-bottom: 1px solid #e6e8eb; padding: 6px 10px; spacing: 8px; }
-QToolBar QLabel { color: #6b7280; }
-QPushButton { background: #ffffff; border: 1px solid #d6d9de; border-radius: 7px; padding: 6px 14px; }
-QPushButton:hover { background: #f1f5f9; border-color: #94a3b8; }
-QPushButton:pressed { background: #e2e8f0; }
-QPushButton#Primary { background: #2563eb; color: white; border: none; font-weight: 600; }
-QPushButton#Primary:hover { background: #1d4ed8; }
-QComboBox, QSpinBox, QDoubleSpinBox { background: white; border: 1px solid #d6d9de; border-radius: 6px; padding: 4px 8px; }
-QTabWidget::pane { border: none; background: transparent; }
-QTabBar::tab { background: transparent; padding: 9px 18px; border-bottom: 2px solid transparent; color: #6b7280; }
-QTabBar::tab:selected { color: #2563eb; border-bottom: 2px solid #2563eb; font-weight: 600; }
-QGroupBox#Card { background: white; border: 1px solid #e6e8eb; border-radius: 10px; margin-top: 12px; padding-top: 6px; }
-QGroupBox#Card::title { subcontrol-origin: margin; left: 12px; color: #374151; font-weight: 600; }
-QTableWidget { background: white; border: 1px solid #e6e8eb; border-radius: 8px; gridline-color: #f1f3f5; }
-QHeaderView::section { background: #f3f4f6; border: none; border-bottom: 1px solid #e6e8eb; padding: 6px 8px; color: #4b5563; font-weight: 600; }
-QListWidget { background: white; border: 1px solid #e6e8eb; border-radius: 8px; padding: 4px; }
-QLabel[role="muted"] { color: #6b7280; }
-QLabel[role="hint"] { color: #9ca3af; }
-QFrame[role="line"] { color: #e6e8eb; }
-QDockWidget::title { background: #f3f4f6; padding: 6px 10px; }
-QStatusBar { background: #ffffff; color: #6b7280; }
-QCheckBox, QRadioButton { spacing: 6px; }
+_ARROW_UP = "url(:/qt-project.org/styles/commonstyle/images/arrow-up-16.png)"
+_ARROW_DOWN = "url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png)"
+
+STYLE = f"""
+* {{ font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; font-size: 13px; }}
+QMainWindow, QWidget {{ background: #f7f8fa; color: #1f2937; }}
+QToolTip {{ background: #1f2937; color: #ffffff; border: none; padding: 6px 9px; border-radius: 6px; }}
+
+/* ---- 工具栏：QAction 渲染成 QToolButton，原生风格下它们不受样式表控制 ---- */
+QToolBar {{ background: #ffffff; border-bottom: 1px solid #e6e8eb; padding: 6px 10px; spacing: 6px; }}
+QToolBar QLabel {{ color: #6b7280; }}
+QToolBar QToolButton {{
+  background: #ffffff; color: #1f2937; border: 1px solid #d6d9de;
+  border-radius: 7px; padding: 6px 13px; }}
+QToolBar QToolButton:hover {{ background: #f1f5f9; border-color: #94a3b8; }}
+QToolBar QToolButton:pressed {{ background: #e2e8f0; }}
+
+QPushButton {{ background: #ffffff; border: 1px solid #d6d9de; border-radius: 7px; padding: 6px 14px; }}
+QPushButton:hover {{ background: #f1f5f9; border-color: #94a3b8; }}
+QPushButton:pressed {{ background: #e2e8f0; }}
+QPushButton:disabled {{ color: #b6bcc4; background: #f3f4f6; border-color: #e6e8eb; }}
+QPushButton#Primary {{ background: #2563eb; color: white; border: none; font-weight: 600; }}
+QPushButton#Primary:hover {{ background: #1d4ed8; }}
+QPushButton#Primary:pressed {{ background: #1e40af; }}
+
+QLineEdit {{ background: white; border: 1px solid #d6d9de; border-radius: 6px; padding: 5px 8px; selection-background-color: #2563eb; }}
+QLineEdit:focus, QComboBox:focus {{ border-color: #2563eb; }}
+
+/* ---- 下拉框：自绘箭头与下拉区，不用系统画的 ---- */
+QComboBox {{ background: white; border: 1px solid #d6d9de; border-radius: 6px; padding: 4px 8px; }}
+QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: top right;
+  width: 22px; border-left: 1px solid #e6e8eb; border-top-right-radius: 6px; border-bottom-right-radius: 6px; }}
+QComboBox::down-arrow {{ image: {_ARROW_DOWN}; width: 12px; height: 12px; }}
+QComboBox QAbstractItemView {{ background: white; border: 1px solid #d6d9de;
+  selection-background-color: #e0eaff; selection-color: #1f2937; outline: none; padding: 3px; }}
+
+/* ---- 数字框：自绘上下按钮 ---- */
+QSpinBox, QDoubleSpinBox {{ background: white; border: 1px solid #d6d9de; border-radius: 6px; padding: 4px 8px; }}
+QSpinBox::up-button, QDoubleSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right;
+  width: 18px; border-left: 1px solid #e6e8eb; border-top-right-radius: 6px; background: #f7f8fa; }}
+QSpinBox::down-button, QDoubleSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right;
+  width: 18px; border-left: 1px solid #e6e8eb; border-bottom-right-radius: 6px; background: #f7f8fa; }}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{ background: #e0eaff; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: {_ARROW_UP}; width: 9px; height: 9px; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: {_ARROW_DOWN}; width: 9px; height: 9px; }}
+
+/* ---- 勾选与单选：自绘指示器 ---- */
+QCheckBox, QRadioButton {{ spacing: 7px; background: transparent; }}
+QCheckBox::indicator, QRadioButton::indicator {{ width: 15px; height: 15px; border: 1px solid #c3c9d1; background: white; }}
+QCheckBox::indicator {{ border-radius: 4px; }}
+QRadioButton::indicator {{ border-radius: 8px; }}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: #2563eb; }}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked {{ background: #2563eb; border-color: #2563eb; }}
+
+QTabWidget::pane {{ border: none; background: transparent; }}
+QTabBar {{ background: transparent; }}
+QTabBar::tab {{ background: transparent; padding: 9px 18px; border: none; border-bottom: 2px solid transparent; color: #6b7280; }}
+QTabBar::tab:selected {{ color: #2563eb; border-bottom: 2px solid #2563eb; font-weight: 600; }}
+QTabBar::tab:!selected:hover {{ color: #1f2937; }}
+
+QGroupBox#Card {{ background: white; border: 1px solid #e6e8eb; border-radius: 10px; margin-top: 12px; padding-top: 6px; }}
+QGroupBox#Card::title {{ subcontrol-origin: margin; left: 12px; color: #374151; font-weight: 600; }}
+
+QTableWidget, QTableView, QListWidget, QListView, QTreeView {{
+  background: white; border: 1px solid #e6e8eb; border-radius: 8px; gridline-color: #f1f3f5; outline: none; }}
+QTableWidget::item, QListWidget::item, QTreeView::item {{ padding: 4px 6px; border: none; }}
+QTableWidget::item:selected, QListWidget::item:selected, QTreeView::item:selected {{
+  background: #2563eb; color: white; }}
+QListWidget::item:hover, QTreeView::item:hover {{ background: #f1f5f9; }}
+QHeaderView::section {{ background: #f3f4f6; border: none; border-bottom: 1px solid #e6e8eb;
+  padding: 6px 8px; color: #4b5563; font-weight: 600; }}
+QHeaderView::up-arrow, QHeaderView::down-arrow {{ width: 0; height: 0; }}
+
+/* ---- 滚动条：细、圆角、无系统箭头 ---- */
+QScrollBar:vertical {{ background: transparent; width: 11px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: #c9cfd7; border-radius: 5px; min-height: 26px; }}
+QScrollBar::handle:vertical:hover {{ background: #94a3b8; }}
+QScrollBar:horizontal {{ background: transparent; height: 11px; margin: 2px; }}
+QScrollBar::handle:horizontal {{ background: #c9cfd7; border-radius: 5px; min-width: 26px; }}
+QScrollBar::handle:horizontal:hover {{ background: #94a3b8; }}
+QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page
+  {{ background: none; border: none; width: 0; height: 0; }}
+
+QSplitter::handle {{ background: #e6e8eb; }}
+QSplitter::handle:horizontal {{ width: 3px; margin: 4px 1px; border-radius: 2px; }}
+QSplitter::handle:vertical {{ height: 3px; margin: 1px 4px; border-radius: 2px; }}
+QSplitter::handle:hover {{ background: #93b4f5; }}
+
+QDockWidget {{ background: #f7f8fa; }}
+QDockWidget::title {{ background: #f3f4f6; padding: 6px 10px; border-bottom: 1px solid #e6e8eb; color: #4b5563; }}
+QStatusBar {{ background: #ffffff; color: #6b7280; border-top: 1px solid #e6e8eb; }}
+QLabel[role="muted"] {{ color: #6b7280; }}
+QLabel[role="hint"] {{ color: #9ca3af; }}
+QFrame[role="line"] {{ color: #e6e8eb; }}
+QMenu {{ background: white; border: 1px solid #d6d9de; border-radius: 8px; padding: 4px; }}
+QMenu::item {{ padding: 6px 20px; border-radius: 6px; }}
+QMenu::item:selected {{ background: #e0eaff; color: #1f2937; }}
 """
 
 DARK = """
 * { color: #e5e7eb; }
-QMainWindow, QWidget { background: #16181d; }
-QToolBar { background: #1d2026; border-bottom: 1px solid #2a2e36; }
-QPushButton, QComboBox, QSpinBox, QDoubleSpinBox, QTableWidget, QListWidget {
-  background: #1d2026; border-color: #343941; }
+/* 必须重新声明 QWidget：QSS 里更具体的选择器优先，STYLE 的 QWidget 规则会压过这里的 * */
+QMainWindow, QWidget { background: #16181d; color: #e5e7eb; }
+QToolTip { background: #2a2e36; color: #e5e7eb; }
+QToolBar, QStatusBar, QDockWidget, QDockWidget::title { background: #1d2026; color: #d1d5db; border-color: #2a2e36; }
+QToolBar QLabel { color: #9ca3af; }
+QPushButton, QToolButton, QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit,
+QTableWidget, QTableView, QListWidget, QListView, QTreeView, QMenu {
+  background: #1d2026; border-color: #343941; color: #e5e7eb; }
+QPushButton:hover, QToolButton:hover { background: #24282f; border-color: #4b5563; }
+QLabel[role="muted"], QToolBar QLabel { color: #9ca3af; }
+QLabel[role="hint"] { color: #6b7280; }
+QCheckBox, QRadioButton { color: #e5e7eb; background: transparent; }
+QCheckBox::indicator, QRadioButton::indicator { background: #1d2026; border-color: #4b5563; }
 QGroupBox#Card { background: #1d2026; border-color: #2a2e36; }
-QHeaderView::section { background: #23272e; border-color: #2a2e36; }
-QTabBar::tab { color: #9ca3af; }
+QGroupBox#Card::title { color: #d1d5db; }
+QHeaderView::section { background: #23272e; border-color: #2a2e36; color: #9ca3af; }
+QTabBar::tab { color: #9ca3af; background: transparent; }
 QTabBar::tab:selected { color: #60a5fa; border-bottom: 2px solid #60a5fa; }
+QSpinBox::up-button, QDoubleSpinBox::down-button, QSpinBox::down-button, QDoubleSpinBox::up-button {
+  background: #23272e; border-color: #343941; }
+QScrollBar::handle { background: #3a4048; }
+QTableWidget::item:selected, QListWidget::item:selected, QTreeView::item:selected {
+  background: #1d4ed8; color: #ffffff; }
+QComboBox QAbstractItemView { background: #1d2026; color: #e5e7eb; selection-background-color: #24304a; }
 """
 
 
@@ -162,6 +251,10 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.RightDockWidgetArea, dock2)
 
         self.statusBar().showMessage("就绪")
+        # 放在窗口构造里，保证自检脚本（不走 main）也用到同一套自绘风格
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyle("Fusion")
         self.setStyleSheet(STYLE)
         self.set_explain("欢迎使用 DataLens。第一步：打开你的数据文件，或点「载入演示数据」体验完整流程。")
 
@@ -387,9 +480,17 @@ class MainWindow(QMainWindow):
     def toggle_theme(self):
         self._dark = not self._dark
         self.setStyleSheet(STYLE if not self._dark else STYLE + DARK)
-        for tab in (self.overview, self.observer, self.comparator, self.modeler):
-            area = getattr(tab, "preview_plot", None)
-            for a in (area, getattr(tab, "trend_plot", None), getattr(tab, "dist_plot", None),
-                      getattr(tab, "plot", None), getattr(tab, "fit_plot", None), getattr(tab, "val_plot", None)):
-                if a is not None and a.canvas is not None:
-                    a.canvas.draw_idle()
+        # 图表是 matplotlib 画的，不吃 Qt 样式表，需要单独换配色
+        from .widgets import PlotArea
+        from ..core import plots as P
+
+        P.set_rc_theme(self._dark)
+        for area in self.findChildren(PlotArea):
+            if area.canvas is not None:
+                P.restyle_figure(area.canvas.figure, self._dark)
+                area.canvas.draw_idle()
+        self.explain_view.setStyleSheet(
+            "background:white;border:1px solid #e6e8eb;border-radius:8px;padding:10px;"
+            if not self._dark else
+            "background:#1d2026;color:#e5e7eb;border:1px solid #343941;border-radius:8px;padding:10px;"
+        )

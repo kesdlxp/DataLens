@@ -86,6 +86,52 @@ def main() -> int:
     # 导出图表
     win.export_charts()
 
+    # 深浅色：界面样式与图表配色都要跟着换
+    win.tabs.setCurrentIndex(1)
+    win.observer.refresh()
+    app.processEvents()
+    fig = win.observer.trend_plot.canvas.figure
+    light_bg = fig.get_facecolor()
+    win.toggle_theme()
+    app.processEvents()
+    dark_bg = fig.get_facecolor()
+    if abs(dark_bg[0] - light_bg[0]) < 1e-6:
+        problems.append("切到深色后图表背景色没变（仍是白板）")
+    # 对比度检查：深色下标题文字必须是亮色（get_color 返回十六进制字符串，要先转 RGB）
+    from matplotlib.colors import to_rgb
+
+    lum = lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    title_c = to_rgb(fig.axes[0].title.get_color())
+    if lum(title_c) < 0.6:
+        problems.append(f"深色下图表标题过暗：亮度 {lum(title_c):.2f}")
+    # 深色下的对比度只能看渲染结果：QSS 不改 palette，读 palette 会得到假答案
+    from PySide6.QtWidgets import QGroupBox
+
+    cards = [c for c in win.findChildren(QGroupBox) if c.isVisible() and c.height() > 40]
+    if not cards:
+        problems.append("找不到用于对比度检查的面板")
+    else:
+        img = cards[0].grab().toImage()
+        bright = sum(
+            1
+            for y in range(0, img.height(), 3)
+            for x in range(0, img.width(), 3)
+            if (lambda p: 0.2126 * ((p >> 16) & 255) + 0.7152 * ((p >> 8) & 255) + 0.0722 * (p & 255))(
+                img.pixel(x, y)
+            ) / 255
+            > 0.6
+        )
+        total = max(len(range(0, img.height(), 3)) * len(range(0, img.width(), 3)), 1)
+        if bright / total < 0.01:
+            problems.append(f"深色下面板内几乎没有亮色文字（亮像素占比 {bright/total:.3%}，疑似黑压黑）")
+        else:
+            print(f"  深色面板文字像素占比 {bright/total:.2%}")
+    win.grab().save(os.path.join(SHOTS, "06_dark.png"))
+    win.toggle_theme()
+    app.processEvents()
+    if tuple(round(c, 3) for c in fig.get_facecolor()) != tuple(round(c, 3) for c in light_bg):
+        problems.append("切回浅色后图表配色没还原")
+
     print("截图目录：", SHOTS)
     print("候选方程数：", n_eq)
     print("问题：", problems or "无")

@@ -15,6 +15,9 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     app.setApplicationName("DataLens")
+    # Fusion 是 Qt 自带的自绘风格：不调用系统原生控件，Win/Mac/Linux 上长得一模一样，
+    # 也让下面的样式表能真正生效（原生风格会忽略大部分 QSS 子控件）。
+    app.setStyle("Fusion")
     win = MainWindow()
     win.show()
 
