@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from ..core import io as dsio
 from .tabs import ComparatorTab, ModelerTab, ObserverTab, OverviewTab
+from .tvm_tab import TvmTab
 
 STYLE = """
 * { font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; font-size: 13px; }
@@ -107,11 +108,13 @@ class MainWindow(QMainWindow):
         self.observer = ObserverTab()
         self.comparator = ComparatorTab()
         self.modeler = ModelerTab()
+        self.tvm = TvmTab()
         for w, name in [
             (self.overview, "① 数据总览"),
             (self.observer, "② 变化 · 范围 · 异常"),
             (self.comparator, "③ 对比分析"),
             (self.modeler, "④ 回归建模与方程"),
+            (self.tvm, "⑤ 货币时间价值"),
         ]:
             w.explain.connect(self.set_explain)
             self.tabs.addTab(w, name)
@@ -301,6 +304,7 @@ class MainWindow(QMainWindow):
         self.refresh_var_tree()
         for tab in (self.overview, self.observer, self.comparator, self.modeler):
             tab.set_dataset(ds)
+        self.tvm.set_dataset(ds)
         self.tabs.setCurrentIndex(0)
         if ds.warnings:
             self.set_explain("<b>加载提示</b><br>" + "<br>".join("· " + w for w in ds.warnings))
@@ -366,6 +370,11 @@ class MainWindow(QMainWindow):
             ("03_对比分析", getattr(self.comparator, "plot", None)),
             ("04_回归拟合", getattr(self.modeler, "fit_plot", None)),
             ("04_模型验证", getattr(self.modeler, "val_plot", None)),
+            ("05a_复利频数", getattr(self.tvm, "c_plot", None)),
+            ("05b_还款计划", getattr(self.tvm, "l_plot", None)),
+            ("05c_NPV曲线", getattr(self.tvm, "cf_plot1", None)),
+            ("05d_久期分解", getattr(self.tvm, "cf_plot2", None)),
+            ("05e_收益率", getattr(self.tvm, "p_plot", None)),
         ]:
             fig = area.current_figure() if area else None
             if fig is not None:

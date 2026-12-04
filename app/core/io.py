@@ -341,6 +341,10 @@ def load_dataset_from_frame(df: pd.DataFrame, source: str = "") -> Dataset:
     columns: list[ColumnInfo] = []
     df = df.copy()
     df.columns = [str(c).strip() for c in df.columns]
+    # 合并多个文件时，字段数不一致会补出整列空值（如某文件行尾多一个逗号），一并丢掉
+    empty_cols = [c for c in df.columns if df[c].isna().all()]
+    if empty_cols:
+        df = df.drop(columns=empty_cols)
     n_rows = max(len(df), 1)
     for name in df.columns:
         s = df[name]
@@ -376,6 +380,8 @@ def load_dataset_from_frame(df: pd.DataFrame, source: str = "") -> Dataset:
     flagged = [c.name for c in columns if c.suspect]
     if flagged:
         holder.warnings.append("已自动排除的列：" + "、".join(flagged[:6]))
+    if empty_cols:
+        holder.warnings.append(f"已忽略整列为空的列 {len(empty_cols)} 个：{', '.join(map(str, empty_cols[:4]))}")
     return holder
 
 

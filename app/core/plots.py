@@ -436,6 +436,105 @@ def short(term: str, n: int = 20) -> str:
     return term[:n]
 
 
+# ================= 货币时间价值 =================
+def plot_tvm_convergence(table, cc_value: float) -> Figure:
+    f, a = _fig(6.8, 4.2)
+    x = np.arange(len(table))
+    labels = list(table["计息方式"])
+    vals = table["终值 FV"].to_numpy()
+    a.bar(x, vals, color=PALETTE[0], alpha=0.85)
+    a.axhline(cc_value, color=PALETTE[5], ls="--", lw=1.4, label=f"连续复利极限 {cc_value:.2f}")
+    for i, v in enumerate(vals):
+        a.text(i, v, f"{v:.2f}", ha="center", va="bottom", fontsize=7.5, color=INK)
+    a.set_xticks(x, labels, rotation=20, ha="right", fontsize=8)
+    a.set_ylim(min(vals) * 0.98, max(cc_value, vals.max()) * 1.03)
+    a.set_ylabel("终值 FV")
+    a.legend(fontsize=8.5)
+    _title(a, "复利频数 → 终值", "同一名义年利率下频数越大终值越高，极限即连续复利")
+    return f
+
+
+def plot_loan_schedule(schedule: pd.DataFrame, title: str) -> Figure:
+    f, axes = _fig(7.4, 6.2, 2, 1, height_ratios=[1.4, 1])
+    a1, a2 = axes[0], axes[1]
+    k = schedule["期次"].to_numpy()
+    a1.bar(k, schedule["本金"], color=PALETTE[0], alpha=0.85, label="偿还本金")
+    a1.bar(k, schedule["利息"], bottom=schedule["本金"], color=PALETTE[1], alpha=0.85, label="偿还利息")
+    a1.set_xlabel("期次")
+    a1.set_ylabel("当期还款额")
+    a1.legend(fontsize=8.5)
+    _title(a1, title, "利息占比逐期下降 = 前期主要在付息")
+    a2.plot(k, schedule["期末余额"], color=PALETTE[3], lw=1.8, label="剩余本金")
+    a2.fill_between(k, schedule["期末余额"], alpha=0.12, color=PALETTE[3])
+    a2.set_xlabel("期次")
+    a2.set_ylabel("剩余本金")
+    a2.legend(fontsize=8.5)
+    _title(a2, "本金偿还轨迹")
+    return f
+
+
+def plot_npv_curve(cf, r_lo: float, r_hi: float, irr_value) -> Figure:
+    from ..core import tvm as _tvm
+
+    rs = np.linspace(r_lo, r_hi, 300)
+    vals = [_tvm.npv(cf, float(r)) for r in rs]
+    f, a = _fig(6.8, 4.4)
+    a.plot(rs * 100, vals, color=PALETTE[0], lw=2)
+    a.axhline(0, color=INK, lw=0.9)
+    a.fill_between(rs * 100, vals, 0, where=np.array(vals) > 0, color=PALETTE[2], alpha=0.15, label="NPV>0 项目可接受")
+    a.fill_between(rs * 100, vals, 0, where=np.array(vals) <= 0, color=PALETTE[5], alpha=0.15, label="NPV<0 项目应拒绝")
+    if irr_value is not None:
+        a.axvline(irr_value * 100, color=PALETTE[1], ls="--", lw=1.5)
+        a.scatter([irr_value * 100], [0], color=PALETTE[1], zorder=6, s=45)
+        a.annotate(f"IRR = {irr_value*100:.2f}%", (irr_value * 100, 0), textcoords="offset points",
+                   xytext=(8, 12), fontsize=9, color=PALETTE[1], fontweight="bold")
+    a.set_xlabel("贴现率 (%)")
+    a.set_ylabel("净现值 NPV")
+    a.legend(fontsize=8.5)
+    _title(a, "NPV 随贴现率的变化", "NPV 曲线与横轴的交点就是内部收益率")
+    return f
+
+
+def plot_duration_profile(weights: pd.DataFrame, dur: float, mod: float) -> Figure:
+    f, axes = _fig(7.0, 4.4, 1, 2, width_ratios=[1.6, 1])
+    a1, a2 = axes[0], axes[1]
+    x = weights["时间(年)"].to_numpy()
+    a1.bar(x, weights["现金流"], color=PALETTE[0], alpha=0.55, label="现金流")
+    a1.bar(x - 0.14, weights["现值"], width=0.28, color=PALETTE[2], alpha=0.9, label="现值")
+    a1.plot(x, weights["现值占比"] * weights["现金流"].max(), "o-", color=PALETTE[1], lw=1.4, ms=5,
+            label="现值占比（右轴形状）")
+    a1.axvline(dur, color=PALETTE[5], ls="--", lw=1.5, label=f"麦考利久期 {dur:.3f} 年")
+    a1.set_xlabel("期次（年）")
+    a1.legend(fontsize=7.8)
+    _title(a1, "现金流、现值与久期", "久期=以现值占比为权重的时间加权平均，即回收成本的平均时间")
+    a2.bar(x, weights["时间(年)"] * weights["现值"], color=PALETTE[4], alpha=0.8)
+    a2.set_xlabel("期次（年）")
+    a2.set_ylabel("t × 现值")
+    _title(a2, f"久期分子分解\n修正久期 = {mod:.3f}")
+    return f
+
+
+def plot_returns(price: pd.Series, simple: pd.Series, logret: pd.Series) -> Figure:
+    f, axes = _fig(7.4, 6.4, 3, 1, height_ratios=[1.3, 1, 1])
+    a1, a2, a3 = axes[0], axes[1], axes[2]
+    x = np.arange(len(price))
+    a1.plot(x, price.to_numpy(), color=PALETTE[0], lw=1.4)
+    a1.set_ylabel("价格")
+    _title(a1, "价格序列", f"区间 {price.iloc[0]:.2f} → {price.iloc[-1]:.2f}")
+    a2.plot(x[1:], simple.dropna().to_numpy() * 100, color=PALETTE[1], lw=1.0, label="简单收益率 %")
+    a2.plot(x[1:], logret.dropna().to_numpy() * 100, color=PALETTE[2], lw=1.0, alpha=0.85, label="对数收益率 %")
+    a2.axhline(0, color=INK, lw=0.8)
+    a2.legend(fontsize=8)
+    _title(a2, "两把尺子：简单收益 vs 对数收益", "对数收益多期可直接相加，简单收益必须连乘 (1+R)")
+    a3.plot(x[1:], np.cumsum(logret.dropna().to_numpy()) * 100, color=PALETTE[3], lw=1.6, label="累计对数收益 %")
+    a3b = a3.twinx()
+    a3b.plot(x, (price / price.iloc[0]).to_numpy(), color=MUTED, lw=1.0, alpha=0.7, label="价格/期初")
+    a3b.grid(False)
+    a3.legend(fontsize=8, loc="upper left")
+    _title(a3, "累计对数收益与归一化价格", "两条曲线应完全重合——这就是可加性的实证检验")
+    return f
+
+
 def _normalize(s: pd.Series, how: str) -> pd.Series:
     if how == "z-score":
         sd = s.std(ddof=1)

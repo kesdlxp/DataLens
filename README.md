@@ -21,6 +21,9 @@ python3 tests/smoke_core.py   # 分析内核（不需要界面）
 python3 tests/smoke_ui.py     # 离屏跑通四个页签并截图到 artifacts/shots/
 python3 tests/smoke_real.py   # 用 data/samples 的两份真实数据走一遍界面，含 Logistic 与派生列
 python3 tests/smoke_dialogs.py # 驱动真实的文件/目录选择框：选中、确定、取消、空目录
+python3 tests/smoke_tvm.py     # 货币时间价值内核，逐条用课件口径手算值断言
+python3 tests/smoke_tvm_ui.py  # 页签⑤四个子面板的界面自检
+python3 tests/audit_features.py # 按作业七条要求逐项体检（36 项）
 ```
 
 文件与目录选择框使用 `QFileDialog` 的非原生面板（`DontUseNativeDialog`），因此可被脚本驱动，行为在 Windows / macOS / CI 上保持一致。
@@ -47,13 +50,15 @@ Windows 得到 `dist/DataLens/DataLens.exe`，macOS 得到 `dist/DataLens/DataLe
 | 4 回归与关系方程 | 页签④ `app/core/models.py` | 连续因变量：7 个模型族 × 任意自变量组合 + 二元/多元 + 逐步回归，输出 R² / 调整R² / 交叉验证R² / RMSE / AIC / BIC 与残差诊断（Q-Q、DW、Breusch-Pagan、VIF）。二分类因变量自动切 Logistic（Newton-Raphson），输出伪R²、AUC、KS、混淆矩阵、优势比森林图。类别自变量自动独热编码。**自动剔除与因变量近乎等价的"重复标签/派生列"**，避免 AUC=1 的假完美结果 |
 | 5 界面 | `app/ui/` | 三栏布局 + 顶部工具栏，浅 / 深色主题，图表可导出 PNG |
 | 6 AI 分工 | `docs/AI分工与实现过程.md` | PPT 直接可用的内容 |
+| 课程知识落地 | 页签⑤ `app/core/tvm.py` | 货币时间价值：单利/复利/连续复利与频数收敛、有效年利率两种换算口径、活期 360 天口径计息、四种还款方式计划表（含提前还款与 LPR 重定价）、债券现值/终值/转让值、NPV/IRR/XNPV/XIRR（含多根与符号法则提示）、简单与对数收益率、麦考利久期/修正久期/凸度。详见 `docs/货币时间价值-知识点落地对照.md` |
 | 附加 | `app/core/derive.py` | 时序派生列：收益率、对数收益、一阶差分、滞后 1/5/20 期、20 期均线与波动率，支持按实体分组避免滞后跨行串行 |
 
 ## 目录
 
 ```
-app/core/    io 数据接入 · stats 描述与对比 · models 回归与Logistic · derive 时序派生 · plots 图表
-app/ui/      widgets 通用控件 · tabs 四个功能页 · shell 主窗口
-tests/       smoke_core 内核自检 · smoke_ui 界面自检 · smoke_real 真实数据界面自检
+app/core/    io 数据接入 · stats 描述与对比 · models 回归与Logistic · tvm 货币时间价值 · derive 时序派生 · plots 图表
+app/ui/      widgets 通用控件 · tabs 四个分析页 · tvm_tab 时间价值页 · shell 主窗口
+tests/       smoke_core · smoke_ui · smoke_real · smoke_dialogs · smoke_tvm · smoke_tvm_ui · audit_features
 data/        demo_sales.csv 演示数据 · samples/ 两份真实数据样本
+docs/        AI分工与实现过程 · 货币时间价值-知识点落地对照 · 推送到GitHub
 ```
