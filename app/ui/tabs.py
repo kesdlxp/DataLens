@@ -7,17 +7,13 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
-    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFileDialog,
-    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
     QRadioButton,
-    QScrollArea,
     QSlider,
     QSpinBox,
     QSplitter,
@@ -32,32 +28,39 @@ from ..core import io as dsio
 from ..core import models as mdl
 from ..core import plots as plt_
 from ..core import stats as st
+from ..core.io import KIND_BOOLEAN, KIND_CATEGORY, KIND_DATETIME, KIND_NUMERIC
 from .widgets import Card, ColumnCombo, HLabel, MultiColumnList, PlotArea, section
 
 
-def fill_table(table: QTableWidget, df: pd.DataFrame, highlight_col: str | None = None):
+def _cell_text(value) -> str:
+    """表格单元格的显示文本：浮点用有效数字，缺失统一显示为「—」。"""
+    if value is None:
+        return "—"
+    if isinstance(value, (float, np.floating)):
+        return f"{value:,.4g}" if np.isfinite(value) else "—"
+    if isinstance(value, pd.Timestamp):
+        return value.strftime("%Y-%m-%d")
+    return str(value)
+
+
+def fill_table(table: QTableWidget, df: pd.DataFrame | None):
+    """把 DataFrame 填进表格：数值右对齐、列宽封顶 240px，空表则清空。"""
     table.clearContents()
     if df is None or df.empty:
         table.setRowCount(0)
         table.setColumnCount(0)
         return
-    df = df.copy()
     table.setColumnCount(len(df.columns))
     table.setRowCount(len(df))
     table.setHorizontalHeaderLabels([str(c) for c in df.columns])
-    table.horizontalHeader().setVisible(True)
-    table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+    header = table.horizontalHeader()
+    header.setVisible(True)
+    header.setSectionResizeMode(QHeaderView.Interactive)
     table.verticalHeader().setDefaultSectionSize(26)
-    for i, (_, row) in enumerate(df.iterrows()):
-        for j, v in enumerate(row.values):
-            if isinstance(v, float):
-                txt = f"{v:,.4g}" if np.isfinite(v) else "—"
-            elif isinstance(v, (pd.Timestamp,)):
-                txt = v.strftime("%Y-%m-%d")
-            elif v is None or (isinstance(v, float) and not np.isfinite(v)):
-                txt = "—"
-            else:
-                txt = str(v)
+    values = df.to_numpy()
+    for i in range(len(df)):
+        for j, v in enumerate(values[i]):
+            txt = _cell_text(v)
             item = QTableWidgetItem(txt)
             item.setToolTip(txt)
             if j == 0 or isinstance(v, (int, float, np.integer, np.floating)):
@@ -72,16 +75,16 @@ class BaseTab(QWidget):
     explain = Signal(str)
     changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.ds = None
+        self.ds: dsio.Dataset | None = None
 
-    def set_dataset(self, ds):
+    def set_dataset(self, ds: dsio.Dataset):
         self.ds = ds
         self.on_dataset()
 
     def on_dataset(self):
-        pass
+        """数据切换后的刷新钩子，子类按需覆写。"""
 
     def note(self, text: str):
         self.explain.emit(text)
@@ -140,10 +143,10 @@ class ObserverTab(BaseTab):
 
         bar = QHBoxLayout()
         bar.addWidget(QLabel("变量"))
-        self.col = ColumnCombo(("numeric",))
+        self.col = ColumnCombo((KIND_NUMERIC,))
         bar.addWidget(self.col)
         bar.addWidget(QLabel("时间轴"))
-        self.xcol = ColumnCombo(("datetime", "numeric"))
+        self.xcol = ColumnCombo((KIND_DATETIME, KIND_NUMERIC))
         bar.addWidget(self.xcol)
         self.run = QPushButton("绘制")
         bar.addWidget(self.run)
@@ -214,7 +217,7 @@ class ObserverTab(BaseTab):
         fill_table(self.stat_table, pd.DataFrame(list(desc.items()), columns=["指标", "数值"]))
 
         xname = self.xcol.currentText()
-        is_time = bool(xname) and self.ds.info(xname).kind == "datetime"
+        is_time = bool(xname) and self.ds.info(xname).kind == KIND_DATETIME
         x = self.ds.df[xname] if xname else pd.Series(np.arange(len(s)))
         band = st.rolling(self.ds, col, self.win_spin.value(), x=x)
         self.trend_plot.show_figure(plt_.plot_trend(band["x"], band, col, is_time, res.mask, "变化情况"))
@@ -259,15 +262,14 @@ class ComparatorTab(BaseTab):
         self.mode_group.buttonClicked.connect(self._switch)
 
         # 参数区
-        params = QHBoxLayout()
-        self.ycol = ColumnCombo(("numeric",))
-        self.bycol = ColumnCombo(("category", "boolean"))
+        self.ycol = ColumnCombo((KIND_NUMERIC,))
+        self.bycol = ColumnCombo((KIND_CATEGORY, KIND_BOOLEAN))
         self.kind = QComboBox()
         self.kind.addItems(["箱线图", "小提琴图", "均值±标准差"])
-        self.colsel = MultiColumnList(("numeric",))
+        self.colsel = MultiColumnList((KIND_NUMERIC,))
         self.colsel.setFixedWidth(180)
         self.colsel.setFixedHeight(64)
-        self.timecol = ColumnCombo(("datetime",))
+        self.timecol = ColumnCombo((KIND_DATETIME,))
         self.freq = QComboBox()
         self.freq.addItems(["D 按日", "W 按周", "M 按月", "Q 按季"])
         self.periodmode = QComboBox()
@@ -294,7 +296,7 @@ class ComparatorTab(BaseTab):
         cl.addWidget(QLabel("归一化"))
         cl.addWidget(self.norm)
         cl.addWidget(QLabel("横轴"))
-        self.xcol2 = ColumnCombo(("datetime", "numeric"))
+        self.xcol2 = ColumnCombo((KIND_DATETIME, KIND_NUMERIC))
         cl.addWidget(self.xcol2)
         cl.addStretch(1)
 
@@ -302,7 +304,7 @@ class ComparatorTab(BaseTab):
         pl = QHBoxLayout(self.p_group)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.addWidget(QLabel("指标"))
-        self.ycol2 = ColumnCombo(("numeric",))
+        self.ycol2 = ColumnCombo((KIND_NUMERIC,))
         pl.addWidget(self.ycol2)
         pl.addWidget(QLabel("时间列"))
         pl.addWidget(self.timecol)
@@ -354,15 +356,9 @@ class ComparatorTab(BaseTab):
             c.load(self.ds, prefer=first_dt if c is self.xcol2 else first_num)
         self.bycol.load(self.ds, prefer=first_cat)
         self.timecol.load(self.ds, prefer=first_dt)
-        self.colsel.load(self.ds, exclude=None)
+        self.colsel.load(self.ds)
         # 默认勾选前 4 个数值列，避免进来是空的
-        wanted = set(self.ds.numeric_cols[:4])
-        items = self.colsel._list.items_widget
-        for i in range(items.count()):
-            it = items.item(i)
-            from PySide6.QtCore import Qt as _Qt
-
-            it.setCheckState(_Qt.Checked if it.text() in wanted else _Qt.Unchecked)
+        self.colsel.set_checked(self.ds.numeric_cols[:4])
 
     def refresh(self):
         if self.ds is None:
@@ -392,7 +388,7 @@ class ComparatorTab(BaseTab):
                 return
             xname = self.xcol2.currentText()
             x = self.ds.df[xname] if xname else None
-            is_time = bool(xname) and self.ds.info(xname).kind == "datetime"
+            is_time = bool(xname) and self.ds.info(xname).kind == KIND_DATETIME
             self.plot.show_figure(plt_.plot_column_compare(self.ds.df, cols, x, is_time, self.norm.currentText()))
             fill_table(self.table, st.correlation(self.ds, cols))
             self.test_lbl.setText(
@@ -426,7 +422,7 @@ class ModelerTab(BaseTab):
 
         bar = QHBoxLayout()
         bar.addWidget(QLabel("因变量 y"))
-        self.y = ColumnCombo(("numeric",))
+        self.y = ColumnCombo((KIND_NUMERIC,))
         bar.addWidget(self.y)
         bar.addWidget(QLabel("自变量池（下方勾选，含类别列）"))
         bar.addWidget(QLabel("R² 门槛"))
@@ -450,7 +446,7 @@ class ModelerTab(BaseTab):
 
         # 第一栏：自变量池
         pool = Card("自变量池（可含类别列）")
-        self.vars = MultiColumnList(("numeric", "category", "boolean"))
+        self.vars = MultiColumnList((KIND_NUMERIC, KIND_CATEGORY, KIND_BOOLEAN))
         pool.add(self.vars)
         prow = QHBoxLayout()
         b1 = QPushButton("全选")
@@ -531,9 +527,7 @@ class ModelerTab(BaseTab):
                 pass
 
     def _precheck(self, names: list[str]):
-        for i in range(self.vars._list.items_widget.count()):
-            it = self.vars._list.items_widget.item(i)
-            it.setCheckState(Qt.Checked if it.text() in names else Qt.Unchecked)
+        self.vars.set_checked(names)
 
     def refresh(self):
         if self.ds is None:
@@ -585,8 +579,11 @@ class ModelerTab(BaseTab):
             f"自变量 {len(xs)} 个，测试了 {len(keep) * (len(mdl.SINGLE_FAMILIES) if not is_logit else 1)} 个单变量模型与 "
             f"{len(keep)*(len(keep)-1)//2} 个二元模型，输出 {len(results)} 个候选方程。"
             + metric_txt
-            + (f"<br><span style='color:#b45309'>⚠ 已自动剔除与因变量几乎等价的列（重复标签/派生列，进模型会得到假完美结果）："
-               + "、".join(clones[:5]) + "</span>" if clones else "")
+            + (
+                "<br><span style='color:#b45309'>⚠ 已自动剔除与因变量几乎等价的列（重复标签/派生列，进模型会得到假完美结果）："
+                + "、".join(clones[:5]) + "</span>"
+                if clones else ""
+            )
             + ("<br>排序依据交叉验证 AUC 与伪 R²；AIC/BIC 用于在拟合度与复杂度之间取舍。" if is_logit else
                "<br>排序综合原始尺度 R²、交叉验证 R²、残差正态性与参数个数；对数/幂模型已做 smearing 校正，R² 可与线性模型直接比较。")
         )

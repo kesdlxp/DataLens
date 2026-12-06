@@ -1,21 +1,21 @@
-"""界面通用控件。"""
+"""界面通用控件：列选择器、图表容器、卡片与若干排版小工具。"""
 from __future__ import annotations
 
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QComboBox,
-    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-
-from ..core.io import KIND_LABEL, Dataset
+from ..core.io import KIND_NUMERIC, Dataset
 
 
 class ColumnCombo(QComboBox):
@@ -26,25 +26,28 @@ class ColumnCombo(QComboBox):
         self.kinds = kinds
         self.setMinimumWidth(150)
 
+    def _candidate_names(self, ds: Dataset) -> list[str]:
+        if self.kinds is None:
+            return ds.names
+        return [c for c in ds.names if ds.info(c).kind in self.kinds]
+
     def load(self, ds: Dataset | None, prefer: str | None = None):
-        self.blockSignals(True)
-        self.clear()
-        if ds is None:
-            self.blockSignals(False)
-            return
-        cols = ds.df.columns if self.kinds is None else [c for c in ds.names if ds.info(c).kind in self.kinds]
-        self.addItems([str(c) for c in cols])
-        if prefer and prefer in [str(c) for c in cols]:
-            self.setCurrentText(str(prefer))
-        self.blockSignals(False)
+        self._fill(None if ds is None else self._candidate_names(ds), prefer)
 
     def load_specific(self, ds: Dataset | None, names: list[str], prefer: str | None = None):
         """按显式列清单填充，用于"因变量"这类跨类型的候选集合。"""
+        if ds is None:
+            self._fill([], prefer)
+            return
+        self._fill([n for n in names if n in ds.names], prefer)
+
+    def _fill(self, names: list[str] | None, prefer: str | None):
         self.blockSignals(True)
         self.clear()
-        if ds is not None:
-            self.addItems([str(n) for n in names if n in ds.names])
-            if prefer and prefer in [str(n) for n in names]:
+        if names:
+            texts = [str(n) for n in names]
+            self.addItems(texts)
+            if prefer and str(prefer) in texts:
                 self.setCurrentText(str(prefer))
         self.blockSignals(False)
 
@@ -52,7 +55,7 @@ class ColumnCombo(QComboBox):
 class MultiColumnList(QWidget):
     """可勾选的多列选择器（用于自变量组合）。"""
 
-    def __init__(self, kinds=("numeric",), parent: QWidget | None = None):
+    def __init__(self, kinds: tuple[str, ...] = (KIND_NUMERIC,), parent: QWidget | None = None):
         super().__init__(parent)
         self.kinds = kinds
         self._list = ColumnList()
@@ -76,12 +79,16 @@ class MultiColumnList(QWidget):
     def set_all(self, on: bool):
         self._list.set_all(on)
 
+    def set_checked(self, names: list[str]):
+        """只勾选给定列，其余取消勾选。"""
+        self._list.set_checked(names)
+
 
 class ColumnList(QWidget):
+    """带复选框的列清单，是 MultiColumnList 的列表部分。"""
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        from PySide6.QtWidgets import QListWidget, QListWidgetItem
-
         self.items_widget = QListWidget()
         self.items_widget.setSelectionMode(QListWidget.NoSelection)
         lay = QVBoxLayout(self)
@@ -92,24 +99,29 @@ class ColumnList(QWidget):
         self.items_widget.clear()
 
     def add_item(self, text: str, checked: bool = False):
-        from PySide6.QtWidgets import QListWidgetItem
-
         it = QListWidgetItem(text)
         it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
         it.setCheckState(Qt.Checked if checked else Qt.Unchecked)
         self.items_widget.addItem(it)
 
     def selected(self) -> list[str]:
-        out = []
-        for i in range(self.items_widget.count()):
-            it = self.items_widget.item(i)
-            if it.checkState() == Qt.Checked:
-                out.append(it.text())
-        return out
+        return [self._item_text(i) for i in range(self.items_widget.count()) if self._is_checked(i)]
 
     def set_all(self, on: bool):
         for i in range(self.items_widget.count()):
             self.items_widget.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    def set_checked(self, names: list[str]):
+        wanted = set(names)
+        for i in range(self.items_widget.count()):
+            it = self.items_widget.item(i)
+            it.setCheckState(Qt.Checked if it.text() in wanted else Qt.Unchecked)
+
+    def _is_checked(self, i: int) -> bool:
+        return self.items_widget.item(i).checkState() == Qt.Checked
+
+    def _item_text(self, i: int) -> str:
+        return self.items_widget.item(i).text()
 
 
 class PlotArea(QWidget):
@@ -141,6 +153,8 @@ class PlotArea(QWidget):
 
 
 class Card(QGroupBox):
+    """白底圆角卡片，内部统一走竖直布局。"""
+
     def __init__(self, title: str, parent: QWidget | None = None):
         super().__init__(title, parent)
         self.setObjectName("Card")
@@ -165,6 +179,7 @@ class Card(QGroupBox):
 
 
 def HLabel(text: str, role: str = "muted") -> QLabel:
+    """次要颜色的说明文字。"""
     lbl = QLabel(text)
     lbl.setProperty("role", role)
     lbl.setWordWrap(True)
@@ -172,20 +187,10 @@ def HLabel(text: str, role: str = "muted") -> QLabel:
 
 
 def section(text: str) -> QLabel:
+    """加粗小标题。"""
     lbl = QLabel(text)
     f = QFont()
     f.setBold(True)
     f.setPointSize(10)
     lbl.setFont(f)
     return lbl
-
-
-def hline() -> QFrame:
-    ln = QFrame()
-    ln.setFrameShape(QFrame.HLine)
-    ln.setProperty("role", "line")
-    return ln
-
-
-def kind_badge(ds: Dataset, col: str) -> str:
-    return KIND_LABEL.get(ds.info(col).kind, "?")

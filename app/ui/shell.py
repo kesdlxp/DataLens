@@ -8,8 +8,10 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
     QLabel,
@@ -225,13 +227,6 @@ class MainWindow(QMainWindow):
             apply_cb()
 
     def _derive_dialog(self):
-        from PySide6.QtWidgets import (
-            QCheckBox,
-            QDialog,
-            QDialogButtonBox,
-            QVBoxLayout,
-        )
-
         from ..core import derive as dv
 
         dlg = QDialog(self)
@@ -356,6 +351,22 @@ class MainWindow(QMainWindow):
         )
 
     # ---------- 导出 ----------
+    def _chart_areas(self):
+        """(导出文件名, 图区) 清单；导出图表与切换主题共用同一份映射。"""
+        return [
+            ("01_数据总览", self.overview.preview_plot),
+            ("02_变化趋势", self.observer.trend_plot),
+            ("02_分布范围", self.observer.dist_plot),
+            ("03_对比分析", self.comparator.plot),
+            ("04_回归拟合", self.modeler.fit_plot),
+            ("04_模型验证", self.modeler.val_plot),
+            ("05a_复利频数", self.tvm.c_plot),
+            ("05b_还款计划", self.tvm.l_plot),
+            ("05c_NPV曲线", self.tvm.cf_plot1),
+            ("05d_久期分解", self.tvm.cf_plot2),
+            ("05e_收益率", self.tvm.p_plot),
+        ]
+
     def export_charts(self):
         if self.ds is None:
             self.statusBar().showMessage("请先加载数据")
@@ -363,19 +374,7 @@ class MainWindow(QMainWindow):
         out = os.path.join(os.path.dirname(self.ds.source), f"图表导出_{datetime.now():%m%d_%H%M}")
         os.makedirs(out, exist_ok=True)
         saved = []
-        for name, area in [
-            ("01_数据总览", getattr(self.overview, "preview_plot", None)),
-            ("02_变化趋势", getattr(self.observer, "trend_plot", None)),
-            ("02_分布范围", getattr(self.observer, "dist_plot", None)),
-            ("03_对比分析", getattr(self.comparator, "plot", None)),
-            ("04_回归拟合", getattr(self.modeler, "fit_plot", None)),
-            ("04_模型验证", getattr(self.modeler, "val_plot", None)),
-            ("05a_复利频数", getattr(self.tvm, "c_plot", None)),
-            ("05b_还款计划", getattr(self.tvm, "l_plot", None)),
-            ("05c_NPV曲线", getattr(self.tvm, "cf_plot1", None)),
-            ("05d_久期分解", getattr(self.tvm, "cf_plot2", None)),
-            ("05e_收益率", getattr(self.tvm, "p_plot", None)),
-        ]:
+        for name, area in self._chart_areas():
             fig = area.current_figure() if area else None
             if fig is not None:
                 p = os.path.join(out, f"{name}.png")
@@ -386,10 +385,8 @@ class MainWindow(QMainWindow):
 
     def toggle_theme(self):
         self._dark = not self._dark
-        self.setStyleSheet(STYLE if not self._dark else STYLE + DARK)
-        for tab in (self.overview, self.observer, self.comparator, self.modeler):
-            area = getattr(tab, "preview_plot", None)
-            for a in (area, getattr(tab, "trend_plot", None), getattr(tab, "dist_plot", None),
-                      getattr(tab, "plot", None), getattr(tab, "fit_plot", None), getattr(tab, "val_plot", None)):
-                if a is not None and a.canvas is not None:
-                    a.canvas.draw_idle()
+        self.setStyleSheet(STYLE + DARK if self._dark else STYLE)
+        # 画布是 matplotlib 画的，不会跟随 Qt 样式表重绘，需要手动重画
+        for _, area in self._chart_areas():
+            if area is not None and area.canvas is not None:
+                area.canvas.draw_idle()

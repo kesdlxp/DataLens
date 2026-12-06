@@ -2,5 +2,6 @@ __pycache__/
 *.pyc
 artifacts/
 data/图表导出_*/
+data/**/图表导出_*/
 build/
 dist/

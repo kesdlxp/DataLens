@@ -66,12 +66,39 @@ def rolling(ds: Dataset, col: str, window: int = 7, x: pd.Series | None = None) 
     return out
 
 
+def _mad_bounds(v: pd.Series, sensitivity: float) -> tuple[float, float, str]:
+    """中位数 ± 3.5×1.4826·MAD（对污染不敏感）。MAD=0 时退回标准差。"""
+    med = v.median()
+    mad = (v - med).abs().median()
+    scale = 1.4826 * mad if mad else v.std(ddof=1)
+    lo, hi = med - 3.5 * sensitivity * scale, med + 3.5 * sensitivity * scale
+    return lo, hi, f"中位数={med:.4g}, MAD={mad:.4g}, 判据 3.5×1.4826·MAD"
+
+
 def detect_outliers(ds: Dataset, col: str, method_key: str, sensitivity: float = 1.0) -> OutlierResult:
     key = OUTLIER_METHODS.get(method_key, method_key)
     s = pd.to_numeric(ds.df[col], errors="coerce")
     v = s.dropna()
     if v.empty:
         return OutlierResult(key, pd.Series(False, index=ds.df.index), (np.nan, np.nan), 0, 0.0, "无有效数据")
+
+    detail = ""
+    if key == "iforest":
+        try:
+            from sklearn.ensemble import IsolationForest
+
+            cont = min(0.5 * 0.05 * sensitivity + 0.001, 0.4)
+            model = IsolationForest(contamination=cont, random_state=0, n_estimators=200)
+            lab = model.fit_predict(v.to_frame(col))
+            mask = pd.Series(False, index=ds.df.index)
+            mask.loc[v.index[lab == -1]] = True
+            hit = v[mask.loc[v.index]]
+            n = int(mask.sum())
+            return OutlierResult(key, mask, (float(hit.min()), float(hit.max())), n, n / max(len(v), 1),
+                                 f"contamination={cont:.3f}")
+        except Exception as e:  # pragma: no cover - 缺少 sklearn 或数据退化时
+            key = "mad"
+            detail = f"IsolationForest 不可用（{e}），回退到 MAD"
 
     if key == "sigma3":
         mu, sd = v.mean(), v.std(ddof=1)
@@ -83,30 +110,8 @@ def detect_outliers(ds: Dataset, col: str, method_key: str, sensitivity: float =
         lo, hi = q1 - 1.5 * sensitivity * iqr, q3 + 1.5 * sensitivity * iqr
         detail = f"Q1={q1:.4g}, Q3={q3:.4g}, 判据 1.5×IQR"
     elif key == "mad":
-        med = v.median()
-        mad = (v - med).abs().median()
-        scale = 1.4826 * mad if mad else v.std(ddof=1)
-        lo, hi = med - 3.5 * sensitivity * scale, med + 3.5 * sensitivity * scale
-        detail = f"中位数={med:.4g}, MAD={mad:.4g}, 判据 3.5×1.4826·MAD"
-    elif key == "iforest":
-        try:
-            from sklearn.ensemble import IsolationForest
-
-            cont = min(0.5 * 0.05 * sensitivity + 0.001, 0.4)
-            model = IsolationForest(contamination=cont, random_state=0, n_estimators=200)
-            lab = model.fit_predict(v.to_frame(col))
-            mask = pd.Series(False, index=ds.df.index)
-            mask.loc[v.index[lab == -1]] = True
-            lo, hi = float(v[mask.loc[v.index]].min()), float(v[mask.loc[v.index]].max())
-            n = int(mask.sum())
-            return OutlierResult(key, mask, (lo, hi), n, n / max(len(v), 1), f"contamination={cont:.3f}")
-        except Exception as e:  # pragma: no cover
-            key = "mad"
-            detail = f"IsolationForest 不可用（{e}），回退到 MAD"
-        med = v.median()
-        mad = (v - med).abs().median() or 1e-9
-        scale = 1.4826 * mad
-        lo, hi = med - 3.5 * scale, med + 3.5 * scale
+        lo, hi, mad_detail = _mad_bounds(v, sensitivity)
+        detail = detail or mad_detail
     else:
         raise ValueError(f"未知的异常值方法：{method_key}")
 
@@ -150,29 +155,31 @@ def group_compare(ds: Dataset, col: str, by: str) -> pd.DataFrame:
 
 def group_test(ds: Dataset, col: str, by: str) -> dict:
     """组间差异检验：两组用 t / Mann-Whitney，多组用 ANOVA / Kruskal。"""
-    groups = [
-        pd.to_numeric(grp[col], errors="coerce").dropna().values
-        for _, grp in ds.df.groupby(ds.df[by].astype(str))
+    # 名称与数据一起保留，避免"剔掉不足两例的组"后名称与数据错位
+    pairs = [
+        (str(name), pd.to_numeric(grp[col], errors="coerce").dropna().values)
+        for name, grp in ds.df.groupby(ds.df[by].astype(str))
     ]
-    groups = [g for g in groups if len(g) >= 2]
+    groups = [(name, vals) for name, vals in pairs if len(vals) >= 2]
     if len(groups) < 2:
         return {"method": "—", "reason": "有效分组不足两组"}
-    names = [str(n) for n, _ in ds.df.groupby(ds.df[by].astype(str))][: len(groups)]
+    names = [name for name, _ in groups]
+    data = [vals for _, vals in groups]
 
-    normal = all(len(g) >= 8 and sps.shapiro(g[: min(len(g), 500)]).pvalue > 0.05 for g in groups)
+    normal = all(len(g) >= 8 and sps.shapiro(g[: min(len(g), 500)]).pvalue > 0.05 for g in data)
     if len(groups) == 2:
         if normal:
-            stat, p = sps.ttest_ind(*groups, equal_var=False)
+            stat, p = sps.ttest_ind(*data, equal_var=False)
             method = "Welch t 检验"
         else:
-            stat, p = sps.mannwhitneyu(*groups, alternative="two-sided")
+            stat, p = sps.mannwhitneyu(*data, alternative="two-sided")
             method = "Mann-Whitney U 检验"
     else:
         if normal:
-            stat, p = sps.f_oneway(*groups)
+            stat, p = sps.f_oneway(*data)
             method = "单因素 ANOVA"
         else:
-            stat, p = sps.kruskal(*groups)
+            stat, p = sps.kruskal(*data)
             method = "Kruskal-Wallis 检验"
     return {
         "method": method,
@@ -180,7 +187,7 @@ def group_test(ds: Dataset, col: str, by: str) -> dict:
         "p_value": float(p),
         "significant": bool(p < 0.05),
         "normal_assumption": normal,
-        "groups": dict(zip(names, [round(float(np.mean(g)), 4) for g in groups])),
+        "groups": {name: round(float(np.mean(g)), 4) for name, g in groups},
         "conclusion": (
             f"p={p:.4g} < 0.05，可以认为 {' vs '.join(names) if len(names)==2 else ' 各组'} 在「{col}」上存在显著差异"
             if p < 0.05
@@ -195,6 +202,16 @@ def _freq(alias: str) -> str:
     return {"M": "ME", "Q": "QE", "Y": "YE", "A": "YE", "B": "BME"}.get(a, a)
 
 
+# 同比要退回"一年前的同一期"，期数随聚合粒度变化：日 365、周 52、月 12、季 4、年 1
+_YOY_LAG = {"D": 365, "W": 52, "M": 12, "Q": 4, "Y": 1}
+
+
+def _compare_lag(mode: str, freq: str) -> int:
+    if mode == "环比":
+        return 1
+    return _YOY_LAG.get(str(freq).strip().upper()[:1], 12)
+
+
 def period_compare(ds: Dataset, col: str, time_col: str, freq: str = "M", mode: str = "环比") -> pd.DataFrame:
     """时间段对比：把序列按 freq 聚合后算环比/同比变化。"""
     t = pd.to_datetime(ds.df[time_col], errors="coerce")
@@ -202,7 +219,7 @@ def period_compare(ds: Dataset, col: str, time_col: str, freq: str = "M", mode: 
     tmp = pd.DataFrame({"__t": pd.DatetimeIndex(t), "__v": s.values})
     per = tmp.groupby(pd.Grouper(key="__t", freq=_freq(freq)))["__v"].mean()
     out = pd.DataFrame({"period": per.index, col: per.values})
-    lag = 1 if mode == "环比" else 12
+    lag = _compare_lag(mode, freq)
     out["对比基期"] = per.shift(lag)
     out["变化量"] = per - per.shift(lag)
     out["变化率"] = (per / per.shift(lag) - 1).replace([np.inf, -np.inf], np.nan)

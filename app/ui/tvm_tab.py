@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from ..core import plots as plt_
 from ..core import tvm
+from ..core.io import KIND_CATEGORY, KIND_NUMERIC
 from .tabs import fill_table
 from .widgets import Card, ColumnCombo, HLabel, PlotArea
 
@@ -325,12 +326,14 @@ class TvmTab(QWidget):
         val = tvm.npv(cf, r, m)
         ir = tvm.irr(cf, m)
         all_ir = tvm.all_irrs(cf, m)
-        tail = [c for c in cf[1:]]
-        weights = tvm.pv_weights(tail, r, m if np.isfinite(m) else 1)
-        dur = tvm.macaulay_duration(tail, r, m if np.isfinite(m) else 1)
-        mod = tvm.modified_duration(tail, r, m if np.isfinite(m) else 1)
-        cvx = tvm.convexity(tail, r, m if np.isfinite(m) else 1)
-        est = tvm.price_change_estimate(tail, r, 0.01, m if np.isfinite(m) else 1)
+        tail = list(cf[1:])
+        # 连续复利在久期/凸度公式里没有对应口径，按年计息（m=1）处理
+        periods = m if np.isfinite(m) else 1.0
+        weights = tvm.pv_weights(tail, r, periods)
+        dur = tvm.macaulay_duration(tail, r, periods)
+        mod = tvm.modified_duration(tail, r, periods)
+        cvx = tvm.convexity(tail, r, periods)
+        est = tvm.price_change_estimate(tail, r, 0.01, periods)
         fill_table(self.cf_table, weights.round(6))
         self.cf_plot1.show_figure(plt_.plot_npv_curve(cf, -0.5, 1.5, ir))
         self.cf_plot2.show_figure(plt_.plot_duration_profile(weights, dur, mod))
@@ -352,8 +355,8 @@ class TvmTab(QWidget):
         w = QWidget()
         lay = QHBoxLayout(w)
         card = Card("从当前数据集取价格列")
-        self.p_col = ColumnCombo(("numeric",))
-        self.p_group = ColumnCombo(("category",))
+        self.p_col = ColumnCombo((KIND_NUMERIC,))
+        self.p_group = ColumnCombo((KIND_CATEGORY,))
         self.p_ppy = QSpinBox()
         self.p_ppy.setRange(1, 5000)
         self.p_ppy.setValue(252)

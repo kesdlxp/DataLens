@@ -28,7 +28,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: 内核自检
-        run: python tests/smoke_core.py
+        run: |
+          python tests/smoke_core.py
+          python tests/smoke_tvm.py
         env:
           MPLBACKEND: agg
       - name: 界面自检（离屏）
@@ -39,6 +41,7 @@ jobs:
         run: |
           python tests/smoke_real.py
           python tests/smoke_dialogs.py
+          python tests/audit_features.py
         env:
           QT_QPA_PLATFORM: offscreen
       - name: PyInstaller 打包

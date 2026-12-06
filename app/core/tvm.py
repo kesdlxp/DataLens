@@ -10,8 +10,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from typing import Iterable, Optional, Sequence
 
 import numpy as np
@@ -259,7 +258,6 @@ def effective_loan_rate(stated_rate: float, months: int, prepaid_fee: float = 0.
     B = 1.0
     received = B * (1 - prepaid_fee)
     X = annuity_payment(B, stated_rate, months)
-    total_paid = X * months
     # 用等额本息反推：以 received 为本金、X 为月供的利率
     f = lambda i: received * i * (1 + i) ** months / ((1 + i) ** months - 1) - X
     try:

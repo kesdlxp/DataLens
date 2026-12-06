@@ -5,26 +5,29 @@
 ## 运行
 
 ```bash
-cd data-lens
+cd DataLens
 python3 -m pip install -r requirements.txt
 python3 run_data_lens.py                 # 打开后点「载入演示数据」即可体验完整流程
 python3 run_data_lens.py 你的数据.csv     # 直接带数据启动
 python3 run_data_lens.py 某个数据目录      # 多文件合并（如上证A股日线文件夹）
 ```
 
-工具栏：打开数据 / 打开文件夹 / 载入演示数据 / 时序派生列 / 导出图表 / 深色浅色。
+Windows 上把 `python3` 换成 `python` 即可。工具栏：打开数据 / 打开文件夹 / 载入演示数据 / 时序派生列 / 导出图表 / 深色浅色。
 
 ## 自检
 
 ```bash
-python3 tests/smoke_core.py   # 分析内核（不需要界面）
-python3 tests/smoke_ui.py     # 离屏跑通四个页签并截图到 artifacts/shots/
-python3 tests/smoke_real.py   # 用 data/samples 的两份真实数据走一遍界面，含 Logistic 与派生列
+python3 tests/smoke_core.py    # 分析内核（不需要界面）
+python3 tests/smoke_ui.py      # 离屏跑通五个页签并截图到 artifacts/shots/
+python3 tests/smoke_real.py    # 用 data/samples 的两份真实数据走一遍界面，含 Logistic 与派生列
 python3 tests/smoke_dialogs.py # 驱动真实的文件/目录选择框：选中、确定、取消、空目录
 python3 tests/smoke_tvm.py     # 货币时间价值内核，逐条用课件口径手算值断言
 python3 tests/smoke_tvm_ui.py  # 页签⑤四个子面板的界面自检
 python3 tests/audit_features.py # 按作业七条要求逐项体检（36 项）
+python3 -m pyflakes app        # 静态检查：未使用的导入/变量（pip install pyflakes）
 ```
+
+自检脚本会自己把标准输出切到 UTF-8（`tests/_support.py`），所以 Windows 的 GBK 控制台也能直接跑，不会再因为打印 `✓`、`²` 而抛 `UnicodeEncodeError`。脚本里的中文与符号不需要额外设 `PYTHONIOENCODING`。
 
 文件与目录选择框使用 `QFileDialog` 的非原生面板（`DontUseNativeDialog`），因此可被脚本驱动，行为在 Windows / macOS / CI 上保持一致。
 
@@ -52,13 +55,31 @@ Windows 得到 `dist/DataLens/DataLens.exe`，macOS 得到 `dist/DataLens/DataLe
 | 6 AI 分工 | `docs/AI分工与实现过程.md` | PPT 直接可用的内容 |
 | 课程知识落地 | 页签⑤ `app/core/tvm.py` | 货币时间价值：单利/复利/连续复利与频数收敛、有效年利率两种换算口径、活期 360 天口径计息、四种还款方式计划表（含提前还款与 LPR 重定价）、债券现值/终值/转让值、NPV/IRR/XNPV/XIRR（含多根与符号法则提示）、简单与对数收益率、麦考利久期/修正久期/凸度。详见 `docs/货币时间价值-知识点落地对照.md` |
 | 附加 | `app/core/derive.py` | 时序派生列：收益率、对数收益、一阶差分、滞后 1/5/20 期、20 期均线与波动率，支持按实体分组避免滞后跨行串行 |
+| 工程约定 | `docs/代码结构与质量约定.md` | 分层职责、数据契约、编码/命名/自检约定，以及本次代码整理做了哪些合并与去重 |
 
 ## 目录
 
 ```
 app/core/    io 数据接入 · stats 描述与对比 · models 回归与Logistic · tvm 货币时间价值 · derive 时序派生 · plots 图表
 app/ui/      widgets 通用控件 · tabs 四个分析页 · tvm_tab 时间价值页 · shell 主窗口
-tests/       smoke_core · smoke_ui · smoke_real · smoke_dialogs · smoke_tvm · smoke_tvm_ui · audit_features
+tests/       _support 测试公共设置 · smoke_core · smoke_ui · smoke_real · smoke_dialogs · smoke_tvm · smoke_tvm_ui · audit_features
 data/        demo_sales.csv 演示数据 · samples/ 两份真实数据样本
-docs/        AI分工与实现过程 · 货币时间价值-知识点落地对照 · 推送到GitHub
+docs/        AI分工与实现过程 · 货币时间价值-知识点落地对照 · 代码结构与质量约定 · 推送到GitHub
 ```
+
+## 架构一览
+
+```
+数据文件 / 目录 ──► app/core/io.py：编码嗅探 → 列类型推断 → Dataset（df + ColumnInfo + 警告）
+                                    │
+        ┌───────────────────────────┼────────────────────────────┐
+        ▼                           ▼                            ▼
+  stats 描述/对比/异常        models 回归/Logistic         derive 时序派生
+        └───────────────┬───────────┴────────────────────────────┘
+                        ▼
+              app/core/plots.py：每个函数返回一个 matplotlib Figure
+                        ▼
+        app/ui/：tabs / tvm_tab 组装控件，shell 负责工具栏、变量树与结论面板
+```
+
+约定：`io / stats / models / tvm / derive` 不导入 Qt；`plots` 只依赖 matplotlib（qtagg 后端，供界面嵌入与 PNG 导出）；界面层只调用核心层的公开函数。所有分析列都由 `Dataset` 的列类型推断得到，代码里不出现具体列名。

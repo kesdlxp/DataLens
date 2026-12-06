@@ -1,8 +1,7 @@
 # 推送 DataLens 到 GitHub（备忘）
 
-本机现状：`data-lens/` 已经是 git 仓库，首个提交 `edd9df2` 已完成，
-提交身份为仓库级配置（没动全局），凭证走 macOS keychain 里已存的 `kesdlxp` 令牌，
-所以正常情况**不会要求登录**。
+本仓库已经是 git 仓库，已有提交历史，提交身份用仓库级配置（不动全局配置）。
+首次推送前确认远程 `origin` 指向你自己的仓库；后续日常提交不需要再配一次。
 
 ## 一次性推送（两条命令）
 
@@ -13,7 +12,7 @@
 2. 回到终端：
 
 ```bash
-cd /Users/kesd/Desktop/Qcoder/data-lens
+cd DataLens
 git remote add origin https://github.com/kesdlxp/DataLens.git
 git push -u origin main
 ```
@@ -28,14 +27,14 @@ git ls-remote --heads origin        # 应能看到 refs/heads/main
 ## 如果不想把老师给的数据公开
 
 ```bash
-cd /Users/kesd/Desktop/Qcoder/data-lens
+cd DataLens
 printf 'data/samples/\n' >> .gitignore
 git rm -r --cached data/samples
 git commit -m "移除样例数据，仅保留合成演示数据"
 ```
 
-代价：`tests/smoke_real.py` 与 `tests/smoke_dialogs.py` 会因缺数据而跳过，
-CI 里只剩内核与演示数据界面自检。
+代价：`tests/smoke_real.py` 与 `tests/smoke_dialogs.py` 会因缺数据而跳过（脚本里会提示并返回非零），
+CI 里只剩内核与演示数据界面自检。只想公开代码、保留本地样本时，也可以改用单独的分支保存样本。
 
 ## 之后想触发双平台打包
 

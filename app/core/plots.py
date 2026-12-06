@@ -5,16 +5,15 @@ import os
 
 os.environ.setdefault("QT_API", "PySide6")
 
-import platform
-
 import numpy as np
 import pandas as pd
 import matplotlib
 
 matplotlib.use("qtagg")
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 from scipy import stats as sps  # noqa: E402
+
+from . import stats as st  # noqa: E402
 
 # ---------- 统一视觉规范 ----------
 INK = "#1f2937"
@@ -78,8 +77,19 @@ def _tidy_dates(ax, n=6):
         lbl.set_fontsize(8.5)
 
 
-def new_canvas(fig: Figure) -> FigureCanvasQTAgg:
-    return FigureCanvasQTAgg(fig)
+def _corr_heatmap(ax, corr: pd.DataFrame, labels: list[str], rotation: float = 45, value_size: float = 7.5):
+    """相关矩阵热力图：总览页与对比页共用，避免两份网格/配色代码走样。"""
+    im = ax.imshow(corr.values, vmin=-1, vmax=1, cmap="RdBu_r")
+    ax.set_xticks(range(len(labels)), labels, rotation=rotation, ha="right", fontsize=8)
+    ax.set_yticks(range(len(labels)), labels, fontsize=8)
+    ax.grid(False)
+    for i in range(len(labels)):
+        for j in range(len(labels)):
+            v = corr.values[i, j]
+            if np.isfinite(v):
+                ax.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=value_size,
+                        color="white" if abs(v) > 0.6 else INK)
+    return im
 
 
 # ================= 总览 =================
@@ -110,17 +120,7 @@ def plot_overview(df: pd.DataFrame, kinds: dict, max_small: int = 6) -> Figure:
         _title(a2, "无类别列")
 
     if num:
-        corr = df[num].corr(numeric_only=True)
-        im = a3.imshow(corr.values, vmin=-1, vmax=1, cmap="RdBu_r")
-        a3.set_xticks(range(len(num)), num, rotation=40, ha="right", fontsize=8)
-        a3.set_yticks(range(len(num)), num, fontsize=8)
-        a3.grid(False)
-        for i in range(len(num)):
-            for j in range(len(num)):
-                v = corr.values[i, j]
-                if np.isfinite(v):
-                    a3.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=7.5,
-                             color="white" if abs(v) > 0.6 else INK)
+        im = _corr_heatmap(a3, df[num].corr(numeric_only=True), num, rotation=40)
         f.colorbar(im, ax=a3, fraction=0.046, pad=0.03)
         _title(a3, "数值列相关矩阵")
     else:
@@ -239,7 +239,7 @@ def plot_column_compare(df: pd.DataFrame, cols: list[str], x: pd.Series | None, 
     for i, c in enumerate(cols[:8]):
         s = pd.to_numeric(df[c], errors="coerce")
         a1.plot(xs, s, lw=1.4, color=PALETTE[i % len(PALETTE)], label=c)
-        a2.plot(xs, _normalize(s, how), lw=1.4, color=PALETTE[i % len(PALETTE)], label=c)
+        a2.plot(xs, st.normalize(s, how), lw=1.4, color=PALETTE[i % len(PALETTE)], label=c)
     a1.legend(fontsize=8, ncols=min(len(cols), 4), loc="upper left", framealpha=0.92, edgecolor=GRID)
     _title(a1, "原始量级对比", "量级差异大时看不出结构")
     _title(a2, f"归一化后对比（{how}）", "把不同量纲放到同一尺度上比较形态")
@@ -249,15 +249,7 @@ def plot_column_compare(df: pd.DataFrame, cols: list[str], x: pd.Series | None, 
         _tidy_dates(a2)
 
     sub = df[cols].apply(pd.to_numeric, errors="coerce")
-    corr = sub.corr()
-    im = a3.imshow(corr.values, vmin=-1, vmax=1, cmap="RdBu_r")
-    a3.set_xticks(range(len(cols)), cols, rotation=45, ha="right", fontsize=8)
-    a3.set_yticks(range(len(cols)), cols, fontsize=8)
-    a3.grid(False)
-    for i in range(len(cols)):
-        for j in range(len(cols)):
-            a3.text(j, i, f"{corr.values[i, j]:.2f}", ha="center", va="center", fontsize=7,
-                    color="white" if abs(corr.values[i, j]) > 0.6 else INK)
+    _corr_heatmap(a3, sub.corr(), cols)
     _title(a3, "相关矩阵")
     return f
 
@@ -533,11 +525,3 @@ def plot_returns(price: pd.Series, simple: pd.Series, logret: pd.Series) -> Figu
     a3.legend(fontsize=8, loc="upper left")
     _title(a3, "累计对数收益与归一化价格", "两条曲线应完全重合——这就是可加性的实证检验")
     return f
-
-
-def _normalize(s: pd.Series, how: str) -> pd.Series:
-    if how == "z-score":
-        sd = s.std(ddof=1)
-        return (s - s.mean()) / sd if sd else s * 0
-    rng = s.max() - s.min()
-    return (s - s.min()) / rng if rng else s * 0

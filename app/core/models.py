@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Callable, Optional
 
 import numpy as np
@@ -114,26 +114,27 @@ class Family:
 
 
 SINGLE_FAMILIES: list[Family] = [
-    Family("linear", "线性", template="y = {a:.4g} + {b:.4g}·x",
+    Family("linear", "线性", template="{y} = {a:.4g} + {b:.4g}·{x}",
            transform=lambda x: np.column_stack([np.ones_like(x), x])),
-    Family("poly2", "二次多项式", template="y = {a:.4g} + {b:.4g}·x + {c:.4g}·x²",
+    Family("poly2", "二次多项式", template="{y} = {a:.4g} + {b:.4g}·{x} + {c:.4g}·{x}²",
            transform=lambda x: np.column_stack([np.ones_like(x), x, x**2])),
-    Family("poly3", "三次多项式", template="y = {a:.4g} + {b:.4g}·x + {c:.4g}·x² + {d:.4g}·x³",
+    Family("poly3", "三次多项式", template="{y} = {a:.4g} + {b:.4g}·{x} + {c:.4g}·{x}² + {d:.4g}·{x}³",
            transform=lambda x: np.column_stack([np.ones_like(x), x, x**2, x**3])),
-    Family("log", "对数", requires_positive_x=True, template="y = {a:.4g} + {b:.4g}·ln(x)",
+    Family("log", "对数", requires_positive_x=True, template="{y} = {a:.4g} + {b:.4g}·ln({x})",
            transform=lambda x: np.column_stack([np.ones_like(x), np.log(x)])),
-    Family("sqrt", "平方根", requires_positive_x=True, template="y = {a:.4g} + {b:.4g}·√x",
+    Family("sqrt", "平方根", requires_positive_x=True, template="{y} = {a:.4g} + {b:.4g}·√({x})",
            transform=lambda x: np.column_stack([np.ones_like(x), np.sqrt(x)])),
     Family("exp", "指数", requires_positive_x=True,
-           template="y = {a:.4g}·exp({b:.4g}·x)",
+           template="{y} = {a:.4g}·exp({b:.4g}·{x})",
            transform=lambda x: np.column_stack([np.ones_like(x), x])),
-    Family("power", "幂函数", requires_positive_x=True, template="y = {a:.4g}·x^{b:.4g}",
+    Family("power", "幂函数", requires_positive_x=True, template="{y} = {a:.4g}·{x}^{b:.4g}",
            transform=lambda x: np.column_stack([np.ones_like(x), np.log(x)])),
 ]
 
 FAMILY_BY_KEY = {f.key: f for f in SINGLE_FAMILIES}
 
-LABELS = ["a", "b", "c", "d", "e", "f", "g"]
+# 搜索方程时最多纳入多少个自变量，避免组合数爆炸
+MAX_SEARCH_VARS = 10
 
 
 # ---------------- 拟合与诊断 ----------------
@@ -154,7 +155,7 @@ def _ols(X: np.ndarray, y: np.ndarray) -> dict:
 
 
 def _metrics(fit: dict, y: np.ndarray) -> dict:
-    beta, yhat, resid, n, k = fit["beta"], fit["yhat"], fit["resid"], fit["n"], fit["k"]
+    resid, n, k = fit["resid"], fit["n"], fit["k"]
     sse = float(resid @ resid)
     mu = y.mean()
     sst = float(((y - mu) ** 2).sum())
@@ -178,7 +179,7 @@ def _metrics(fit: dict, y: np.ndarray) -> dict:
     }
 
 
-def _diagnostics(fit: dict, y: np.ndarray, order_by_x: Optional[np.ndarray] = None) -> dict:
+def _diagnostics(fit: dict, y: np.ndarray) -> dict:
     resid, yhat, n = fit["resid"], fit["yhat"], fit["n"]
     d = {}
     r1, r2 = resid[:-1], resid[1:]
@@ -198,33 +199,24 @@ def _diagnostics(fit: dict, y: np.ndarray, order_by_x: Optional[np.ndarray] = No
     r2_bp = 1 - float(bp["resid"] @ bp["resid"]) / float(((z - z.mean()) ** 2).sum() or 1)
     d["bp_stat"] = float(n * r2_bp)
     d["bp_p"] = float(sps.chi2.sf(n * r2_bp, 1))
-    if order_by_x is not None and len(order_by_x) == n:
-        d["needs_sort_for_series"] = False
     return d
 
 
-def _kfold_predict(transform: Callable[[np.ndarray], np.ndarray], X_raw: np.ndarray, y: np.ndarray, k: int = 5) -> Optional[np.ndarray]:
-    """K 折交叉验证的样本外预测值（按原始尺度比较时用它算 R²）。"""
-    n = len(y)
-    if n < k * 4:
-        return None
-    idx = np.arange(n)
-    rng = np.random.default_rng(0)
-    rng.shuffle(idx)
-    pred = np.full(n, np.nan)
-    for f in np.array_split(idx, k):
-        tr = np.setdiff1d(idx, f)
-        try:
-            beta, *_ = np.linalg.lstsq(transform(X_raw[tr]), y[tr], rcond=None)
-            pred[f] = transform(X_raw[f]) @ beta
-        except Exception:
-            return None
-    return pred
+def _kfold_predict(
+    X: np.ndarray,
+    y: np.ndarray,
+    transform: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    k: int = 5,
+    need_more_rows_than_cols: bool = False,
+) -> Optional[np.ndarray]:
+    """K 折交叉验证的样本外预测值（按原始尺度比较时用它算 R²）。
 
-
-def _kfold_predict_matrix(X: np.ndarray, y: np.ndarray, k: int = 5) -> Optional[np.ndarray]:
+    transform 不为空时，每折先对原始自变量做变量变换（单自变量模型族）；
+    need_more_rows_than_cols 用于多元模型：每折样本数必须多于参数个数，否则跳过。
+    """
     n = len(y)
-    if n < k * 4 or X.shape[1] >= n // k:
+    n_cols = X.shape[1] if X.ndim > 1 else 1
+    if n < k * 4 or (need_more_rows_than_cols and n_cols >= n // k):
         return None
     idx = np.arange(n)
     np.random.default_rng(0).shuffle(idx)
@@ -232,26 +224,22 @@ def _kfold_predict_matrix(X: np.ndarray, y: np.ndarray, k: int = 5) -> Optional[
     for f in np.array_split(idx, k):
         tr = np.setdiff1d(idx, f)
         try:
-            beta, *_ = np.linalg.lstsq(X[tr], y[tr], rcond=None)
-            pred[f] = X[f] @ beta
+            if transform is None:
+                beta, *_ = np.linalg.lstsq(X[tr], y[tr], rcond=None)
+                pred[f] = X[f] @ beta
+            else:
+                beta, *_ = np.linalg.lstsq(transform(X[tr]), y[tr], rcond=None)
+                pred[f] = transform(X[f]) @ beta
         except Exception:
             return None
     return pred
-
-
-def _kfold_r2(transform, X_raw: np.ndarray, y: np.ndarray, k: int = 5) -> float:
-    pred = _kfold_predict(transform, X_raw, y, k)
-    if pred is None:
-        return float("nan")
-    sst = float(((y - y.mean()) ** 2).sum())
-    return 1 - float(((y - pred) ** 2).sum()) / sst if sst > 0 else float("nan")
 
 
 def fit_single(ds: Dataset, y_col: str, x_col: str, family_key: str) -> Optional[ModelResult]:
     """单自变量、指定模型族的拟合。"""
     fam = FAMILY_BY_KEY[family_key]
     pair = ds.df[[y_col, x_col]].apply(pd.to_numeric, errors="coerce").dropna()
-    if len(pair) < max(8, 3):
+    if len(pair) < 8:
         return None
     x = pair[x_col].to_numpy(float)
     y = pair[y_col].to_numpy(float)
@@ -278,7 +266,7 @@ def fit_single(ds: Dataset, y_col: str, x_col: str, family_key: str) -> Optional
     sst = float(((y - y.mean()) ** 2).sum())
     m["r2_level"] = 1 - float(resid_level @ resid_level) / sst if sst > 0 else float("nan")
     m["rmse_level"] = float(np.sqrt(np.mean(resid_level**2)))
-    pred_cv = _kfold_predict(fam.design_single, x, yt)
+    pred_cv = _kfold_predict(x, yt, transform=fam.design_single)
     if pred_cv is not None:
         pc = np.exp(pred_cv) * smear if log_space else pred_cv
         m["cv_r2"] = 1 - float(((y - pc) ** 2).sum()) / sst if sst > 0 else float("nan")
@@ -286,13 +274,17 @@ def fit_single(ds: Dataset, y_col: str, x_col: str, family_key: str) -> Optional
         m["cv_r2"] = float("nan")
 
     beta = fit["beta"]
-    fmt = dict(a=beta[0], b=beta[1] if len(beta) > 1 else 0.0,
-               c=beta[2] if len(beta) > 2 else 0.0, d=beta[3] if len(beta) > 3 else 0.0)
+    fmt = {
+        "y": y_col,
+        "x": x_col,
+        "a": float(beta[0]),
+        "b": float(beta[1]) if len(beta) > 1 else 0.0,
+        "c": float(beta[2]) if len(beta) > 2 else 0.0,
+        "d": float(beta[3]) if len(beta) > 3 else 0.0,
+    }
     if log_space:
         fmt["a"] = float(np.exp(beta[0]) * smear)
-    eq = fam.template.format(**fmt).replace("y", y_col).replace("·x", f"·{x_col}").replace("·ln(x)", f"·ln({x_col})").replace("·√x", f"·√({x_col})").replace("·exp", f"·exp").replace("x²", f"{x_col}²").replace("x³", f"{x_col}³")
-    if family_key == "exp":
-        eq = f"{y_col} = {fmt['a']:.4g}·exp({beta[1]:.4g}·{x_col})"
+    eq = fam.template.format(**fmt)
 
     terms = _design_labels(fam, x_col)
     coefs = [CoefRow(t, beta[i], fit["se"][i], fit["t"][i], fit["p"][i]) for i, t in enumerate(terms)]
@@ -374,10 +366,9 @@ def build_design(df: pd.DataFrame, x_cols: list[str]) -> tuple[np.ndarray, list[
     return X, labels
 
 
-def fit_multi(ds: Dataset, y_col: str, x_cols: list[str], add_squares: bool = False) -> Optional[ModelResult]:
+def fit_multi(ds: Dataset, y_col: str, x_cols: list[str]) -> Optional[ModelResult]:
+    """多元线性回归（类别自变量自动独热编码）。"""
     cols = [y_col] + list(x_cols)
-    if not cols:
-        return None
     keep = ds.df[cols].notna().all(axis=1)
     frame = ds.df.loc[keep, cols]
     yv = pd.to_numeric(frame[y_col], errors="coerce")
@@ -388,15 +379,10 @@ def fit_multi(ds: Dataset, y_col: str, x_cols: list[str], add_squares: bool = Fa
     X, labels = build_design(frame, x_cols)
     if X.shape[1] == 0 or np.linalg.matrix_rank(X) < X.shape[1]:
         return None
-    if add_squares:
-        num = [c for c in x_cols if pd.api.types.is_numeric_dtype(frame[c])]
-        if num:
-            X = np.column_stack([X, frame[num].to_numpy(float) ** 2])
-            labels = labels + [f"{c}²" for c in num]
     fit = _ols(X, y)
     m = _metrics(fit, y)
     d = _diagnostics(fit, y)
-    pred = _kfold_predict_matrix(X, y)
+    pred = _kfold_predict(X, y, need_more_rows_than_cols=True)
     if pred is not None:
         sst = float(((y - y.mean()) ** 2).sum())
         m["cv_r2"] = 1 - float(((y - pred) ** 2).sum()) / sst if sst > 0 else float("nan")
@@ -423,8 +409,9 @@ def fit_multi(ds: Dataset, y_col: str, x_cols: list[str], add_squares: bool = Fa
     )
 
 
-def _vif(Z: np.ndarray) -> dict:
-    out = {}
+def _vif(Z: np.ndarray) -> dict[int, float]:
+    """方差膨胀因子：把第 j 列对其余列回归，VIF_j = 1/(1−R²_j)。"""
+    out: dict[int, float] = {}
     for j in range(Z.shape[1]):
         others = np.delete(Z, j, axis=1)
         if others.shape[1] == 0:
@@ -432,9 +419,10 @@ def _vif(Z: np.ndarray) -> dict:
             continue
         X = np.column_stack([np.ones(len(Z)), others])
         f = _ols(X, Z[:, j])
-        r2 = f["resid"] @ f["resid"]
-        t = ((Z[:, j] - Z[:, j].mean()) ** 2).sum()
-        out[j] = float(1 / max(1 - (1 - r2 / t), 1e-6))
+        rss = float(f["resid"] @ f["resid"])
+        tss = float(((Z[:, j] - Z[:, j].mean()) ** 2).sum())
+        r2 = 1 - rss / tss if tss > 0 else 0.0
+        out[j] = float(1 / max(1 - r2, 1e-6))
     return out
 
 
@@ -473,15 +461,28 @@ def forward_selection(ds: Dataset, y_col: str, candidates: list[str], max_vars: 
 
 
 # ---------------- 二分类 Logistic 回归 ----------------
-def binary_target(ds: Dataset, y_col: str) -> Optional[tuple[np.ndarray, str, str]]:
-    """把二值列编码成 0/1，返回 (y, 正类标签, 说明)。"""
+@dataclass
+class BinaryTarget:
+    """二分类因变量的 0/1 编码，以及两个类别的原始标签（混淆矩阵/公式要用）。"""
+
+    y: np.ndarray
+    positive: str
+    negative: str
+
+    @property
+    def note(self) -> str:
+        return f"正类判定为「{self.positive}」，负类为「{self.negative}」"
+
+
+def binary_target(ds: Dataset, y_col: str) -> Optional[BinaryTarget]:
+    """把二值列编码成 0/1；不是恰好两个取值时返回 None。"""
     s = ds.df[y_col].dropna()
     if s.empty or s.nunique() != 2:
         return None
-    vals = sorted(s.unique(), key=lambda v: str(v))
-    pos = str(vals[1])
-    y = (ds.df[y_col].astype(str) == pos).astype(float).to_numpy()
-    return y, pos, f"正类判定为「{pos}」，负类为「{vals[0]}」"
+    vals = sorted(s.unique(), key=str)
+    positive, negative = str(vals[1]), str(vals[0])
+    y = (ds.df[y_col].astype(str) == positive).astype(float).to_numpy()
+    return BinaryTarget(y=y, positive=positive, negative=negative)
 
 
 def _sigmoid(z: np.ndarray) -> np.ndarray:
@@ -489,38 +490,33 @@ def _sigmoid(z: np.ndarray) -> np.ndarray:
 
 
 def _auc(y: np.ndarray, p: np.ndarray) -> float:
-    order = np.argsort(p)
+    """用 Mann-Whitney 秩和公式算 AUC（并列预测值取平均秩）。"""
     ranks = np.empty(len(p), float)
-    ranks[order] = np.arange(1, len(p) + 1)
-    # 并列值取平均秩
-    df = pd.DataFrame({"p": p, "r": ranks}).groupby("p")["r"].mean()
-    ranks = df.reindex(p).to_numpy()
+    ranks[np.argsort(p)] = np.arange(1, len(p) + 1)
+    mean_rank = pd.DataFrame({"p": p, "r": ranks}).groupby("p")["r"].mean()
+    ranks = mean_rank.reindex(p).to_numpy()
     n1, n0 = y.sum(), (1 - y).sum()
     if n1 == 0 or n0 == 0:
         return float("nan")
     return float((ranks[y == 1].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
 
 
-def fit_logit(ds: Dataset, y_col: str, x_cols: list[str]) -> Optional[ModelResult]:
-    y_all, pos, note = (lambda r: (r[0], r[1], r[2]) if r else (None, "", ""))(binary_target(ds, y_col))
-    if y_all is None:
-        return None
-    frame = ds.df[[y_col] + list(x_cols)]
-    keep = frame.notna().all(axis=1).to_numpy()
-    y = y_all[keep]
-    frame = frame.loc[keep]
-    if len(y) < max(30, 5 * (len(x_cols) + 1)) or y.sum() < 5 or (1 - y).sum() < 5:
-        return None
-    X, labels = build_design(frame, x_cols)
-    if X.shape[1] == 0 or np.linalg.matrix_rank(X) < X.shape[1]:
-        return None
+def _fit_irls(
+    X: np.ndarray,
+    y: np.ndarray,
+    max_iter: int = 60,
+    lam: float = 1e-6,
+    check_convergence: bool = True,
+) -> Optional[tuple[np.ndarray, np.ndarray, float]]:
+    """Newton-Raphson / IRLS 求 Logistic 回归，返回 (系数, 信息矩阵, 对数似然)。
 
+    主模型与交叉验证的每一折共用同一套迭代，避免两份实现慢慢走样。
+    """
     beta = np.zeros(X.shape[1])
-    lam = 1e-6
+    H = np.zeros((X.shape[1], X.shape[1]))
     ll = float("nan")
-    for _ in range(60):  # Newton-Raphson / IRLS
-        eta = X @ beta
-        p = _sigmoid(eta)
+    for _ in range(max_iter):
+        p = _sigmoid(X @ beta)          # 用当前系数算出的概率
         W = np.clip(p * (1 - p), 1e-9, None)
         grad = X.T @ (y - p) - lam * beta
         H = X.T @ (X * W[:, None]) + lam * np.eye(X.shape[1])
@@ -530,12 +526,33 @@ def fit_logit(ds: Dataset, y_col: str, x_cols: list[str]) -> Optional[ModelResul
             return None
         beta = beta + step
         ll_new = float(np.sum(y * np.log(np.clip(p, 1e-12, 1)) + (1 - y) * np.log(np.clip(1 - p, 1e-12, 1))))
-        if np.isfinite(ll) and abs(ll_new - ll) < 1e-8:
+        if check_convergence and np.isfinite(ll) and abs(ll_new - ll) < 1e-8:
             ll = ll_new
             break
         ll = ll_new
         if not np.isfinite(beta).all():
             return None
+    return beta, H, ll
+
+
+def fit_logit(ds: Dataset, y_col: str, x_cols: list[str]) -> Optional[ModelResult]:
+    bt = binary_target(ds, y_col)
+    if bt is None:
+        return None
+    frame = ds.df[[y_col] + list(x_cols)]
+    keep = frame.notna().all(axis=1).to_numpy()
+    y = bt.y[keep]
+    frame = frame.loc[keep]
+    if len(y) < max(30, 5 * (len(x_cols) + 1)) or y.sum() < 5 or (1 - y).sum() < 5:
+        return None
+    X, labels = build_design(frame, x_cols)
+    if X.shape[1] == 0 or np.linalg.matrix_rank(X) < X.shape[1]:
+        return None
+
+    fitted = _fit_irls(X, y)
+    if fitted is None:
+        return None
+    beta, H, ll = fitted
 
     p = _sigmoid(X @ beta)
     n, k = X.shape
@@ -563,20 +580,11 @@ def fit_logit(ds: Dataset, y_col: str, x_cols: list[str]) -> Optional[ModelResul
         ok = True
         for f in np.array_split(idx, 5):
             tr = np.setdiff1d(idx, f)
-            b = np.zeros(k)
-            for _ in range(40):
-                pp = _sigmoid(X[tr] @ b)
-                Wf = np.clip(pp * (1 - pp), 1e-9, None)
-                g = X[tr].T @ (y[tr] - pp) - lam * b
-                Hf = X[tr].T @ (X[tr] * Wf[:, None]) + lam * np.eye(k)
-                try:
-                    b = b + np.linalg.solve(Hf, g)
-                except np.linalg.LinAlgError:
-                    ok = False
-                    break
-            if not ok:
+            fold = _fit_irls(X[tr], y[tr], max_iter=40, check_convergence=False)
+            if fold is None:
+                ok = False
                 break
-            oof[f] = _sigmoid(X[f] @ b)
+            oof[f] = _sigmoid(X[f] @ fold[0])
         if ok:
             cv_auc = _auc(y, oof)
             cv_acc = float(((oof >= 0.5).astype(float) == y).mean())
@@ -595,11 +603,11 @@ def fit_logit(ds: Dataset, y_col: str, x_cols: list[str]) -> Optional[ModelResul
     eq = f"ln[p/(1-p)] = {beta[0]:.4g}" + "".join(
         f" {'+' if b >= 0 else '-'} {abs(b):.4g}·{l}" for b, l in zip(beta[1:], labels[1:])
     )
-    eq += f"    （p = P({y_col}={pos})）"
+    eq += f"    （p = P({y_col}={bt.positive})）"
     conf = pd.DataFrame(
         [[tn, fp], [fn, tp]],
-        columns=["预测：未流失", "预测：流失"],
-        index=pd.Index(["实际：未流失", "实际：流失"], name="混淆矩阵"),
+        columns=[f"预测：{bt.negative}", f"预测：{bt.positive}"],
+        index=pd.Index([f"实际：{bt.negative}", f"实际：{bt.positive}"], name="混淆矩阵"),
     )
     m = {
         "n": n, "params": k, "loglik": ll, "pseudo_r2": pseudo_r2, "r2": pseudo_r2,
@@ -634,7 +642,7 @@ def fit_logit(ds: Dataset, y_col: str, x_cols: list[str]) -> Optional[ModelResul
         diagnostics={"lr_p": lr_p, "positive_rate": rate, "vif": _vif(X[:, 1:]), "n_events": float(y.sum())},
         curve=curve,
         residual=resid_df,
-        note=note + "；系数为对数发生比，优势比 OR=exp(系数)",
+        note=bt.note + "；系数为对数发生比，优势比 OR=exp(系数)",
         kind="logit",
         roc=roc,
         confusion=conf,
@@ -649,7 +657,7 @@ def drop_target_clones(ds: Dataset, y_col: str, x_cols: list[str]) -> tuple[list
     AUC=1 的假完美结果。
     """
     bt = binary_target(ds, y_col)
-    yv = pd.Series(bt[0]) if bt else pd.to_numeric(ds.df[y_col], errors="coerce")
+    yv = pd.Series(bt.y) if bt else pd.to_numeric(ds.df[y_col], errors="coerce")
     if yv.isna().all():
         return list(x_cols), []
     binary_y = bt is not None
@@ -681,57 +689,62 @@ def drop_target_clones(ds: Dataset, y_col: str, x_cols: list[str]) -> tuple[list
     return keep, dropped
 
 
-def search_equations(ds: Dataset, y_col: str, x_cols: list[str], min_r2: float = 0.0, top: int = 8) -> list[ModelResult]:
-    """核心功能：对指定因变量与自变量组合，跑遍候选族并按综合指标排序，产出关系方程。"""
+def _candidate_subsets(pool: list[str]) -> list[list[str]]:
+    """两两组合，外加（变量多于两个时）全部变量一起上的整体模型。"""
+    subsets = [[pool[i], pool[j]] for i in range(len(pool)) for j in range(i + 1, len(pool))]
+    if len(pool) > 2:
+        subsets.append(list(pool))
+    return subsets
+
+
+def _top_unique(results: list[ModelResult], top: int) -> list[ModelResult]:
+    """按综合得分排序；同一 (自变量集, 模型族) 只保留最优的一个。"""
+    results.sort(key=lambda r: r.metrics["rank_score"], reverse=True)
+    seen: set[tuple] = set()
+    unique = []
+    for r in results:
+        key = (tuple(r.predictors), r.family)
+        if key not in seen:
+            seen.add(key)
+            unique.append(r)
+    return unique[:top]
+
+
+def _search_logit_equations(ds: Dataset, y_col: str, pool: list[str], min_r2: float, top: int) -> list[ModelResult]:
+    """二分类因变量：以 Logistic 为主，线性概率模型只作对照。"""
     results: list[ModelResult] = []
-    x_cols, _clones = drop_target_clones(ds, y_col, x_cols)
-    pool = [c for c in x_cols][:10]
+    for subset in [[c] for c in pool] + _candidate_subsets(pool):
+        r = fit_logit(ds, y_col, subset)
+        if r is not None:
+            results.append(r)
+    for c in pool[:4]:
+        r = fit_single(ds, y_col, c, "linear")
+        if r is not None:
+            r.name = "线性概率对照"
+            r.note = "线性概率模型可能给出 [0,1] 之外的预测值，仅作对照"
+            r.metrics["rank_score"] = r.metrics["r2_level"] * 0.5
+            results.append(r)
+    results = [r for r in results if r.metrics.get("rank_score", 0) >= min_r2]
+    results.sort(key=lambda r: r.metrics.get("rank_score", 0), reverse=True)
+    return results[:top]
 
-    if binary_target(ds, y_col) is not None:
-        # 二分类因变量：以 Logistic 为主，线性概率模型只作对照
-        for c in pool:
-            r = fit_logit(ds, y_col, [c])
-            if r:
-                results.append(r)
-        for i in range(len(pool)):
-            for j in range(i + 1, len(pool)):
-                r = fit_logit(ds, y_col, [pool[i], pool[j]])
-                if r:
-                    results.append(r)
-        if len(pool) > 2:
-            r = fit_logit(ds, y_col, pool)
-            if r:
-                results.append(r)
-        for c in pool[:4]:
-            r = fit_single(ds, y_col, c, "linear")
-            if r:
-                r.name = "线性概率对照"
-                r.note = "线性概率模型可能给出 [0,1] 之外的预测值，仅作对照"
-                r.metrics["rank_score"] = r.metrics["r2_level"] * 0.5
-                results.append(r)
-        results = [r for r in results if r.metrics.get("rank_score", 0) >= min_r2]
-        results.sort(key=lambda r: r.metrics.get("rank_score", 0), reverse=True)
-        return results[:top]
 
+def _search_ols_equations(
+    ds: Dataset, y_col: str, x_cols: list[str], pool: list[str], min_r2: float, top: int
+) -> list[ModelResult]:
+    """连续因变量：单变量枚举全部模型族 + 两两/整体多元线性。"""
+    def acceptable(r: Optional[ModelResult]) -> bool:
+        return r is not None and bool(np.isfinite(r.metrics["r2_level"])) and r.metrics["r2_level"] >= min_r2
+
+    results: list[ModelResult] = []
     for xc in x_cols:
         for fam in SINGLE_FAMILIES:
             r = fit_single(ds, y_col, xc, fam.key)
-            if r is None:
-                continue
-            if not np.isfinite(r.metrics["r2_level"]) or r.metrics["r2_level"] < min_r2:
-                continue
-            results.append(r)
-
-    # 组合项：两两自变量的多元线性（含类别列独热），以及全部自变量的整体模型
-    pool = [c for c in x_cols][:10]
-    for i in range(len(pool)):
-        for j in range(i + 1, len(pool)):
-            r = fit_multi(ds, y_col, [pool[i], pool[j]])
-            if r and np.isfinite(r.metrics["r2_level"]) and r.metrics["r2_level"] >= min_r2:
+            if acceptable(r):
                 results.append(r)
-    if len(pool) > 2:
-        r = fit_multi(ds, y_col, pool)
-        if r and np.isfinite(r.metrics["r2_level"]) and r.metrics["r2_level"] >= min_r2:
+    for subset in _candidate_subsets(pool):
+        r = fit_multi(ds, y_col, subset)
+        if acceptable(r):
             results.append(r)
 
     for r in results:
@@ -745,17 +758,20 @@ def search_equations(ds: Dataset, y_col: str, x_cols: list[str], min_r2: float =
             + (0.1 if ok_resid else 0.0)
             + (0.1 if r.metrics["params"] <= 2 else 0.0)
         )
-    # 同一 (自变量集, 族) 只保留最优，然后排序
-    results.sort(key=lambda r: r.metrics["rank_score"], reverse=True)
-    seen: set[tuple] = set()
-    unique = []
-    for r in results:
-        key = (tuple(r.predictors), r.family)
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(r)
-    return unique[:top]
+    return _top_unique(results, top)
+
+
+def search_equations(ds: Dataset, y_col: str, x_cols: list[str], min_r2: float = 0.0, top: int = 8) -> list[ModelResult]:
+    """核心功能：对指定因变量与自变量组合，跑遍候选族并按综合指标排序，产出关系方程。
+
+    连续因变量枚举 7 个单变量模型族与多元线性组合；二分类因变量自动改走 Logistic，
+    并保留一个线性概率模型作对照（提醒它的预测值可能越出 [0,1]）。
+    """
+    x_cols, _clones = drop_target_clones(ds, y_col, x_cols)
+    pool = list(x_cols)[:MAX_SEARCH_VARS]
+    if binary_target(ds, y_col) is not None:
+        return _search_logit_equations(ds, y_col, pool, min_r2, top)
+    return _search_ols_equations(ds, y_col, x_cols, pool, min_r2, top)
 
 
 def correlations_for(ds: Dataset, y_col: str, x_cols: list[str]) -> pd.DataFrame:
