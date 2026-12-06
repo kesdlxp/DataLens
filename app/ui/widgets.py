@@ -138,15 +138,20 @@ class PlotArea(QWidget):
         self.canvas: FigureCanvasQTAgg | None = None
 
     def show_figure(self, fig) -> None:
-        if self.canvas is not None:
-            self.layout().removeWidget(self.canvas)
-            self.canvas.setParent(None)
-            self.canvas = None
+        self.clear()
         self.hint.hide()
         self.canvas = FigureCanvasQTAgg(fig)
         self.canvas.setParent(self)
         self.layout().addWidget(self.canvas)
         self.canvas.draw_idle()
+
+    def clear(self) -> None:
+        """撤掉当前图并重新显示占位提示（换数据集或换参数时避免旧图误导）。"""
+        if self.canvas is not None:
+            self.layout().removeWidget(self.canvas)
+            self.canvas.setParent(None)
+            self.canvas = None
+        self.hint.show()
 
     def current_figure(self):
         return self.canvas.figure if self.canvas else None

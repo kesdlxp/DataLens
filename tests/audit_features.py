@@ -67,6 +67,7 @@ def main() -> int:
     check("3 对比", "时间段环比", lambda: f"{len(st.period_compare(demo, '销售额', '日期', 'M', '环比'))} 期")
     check("3 对比", "时间段同比", lambda: f"{len(st.period_compare(demo, '销售额', '日期', 'M', '同比'))} 期")
     check("3 对比", "归一化", lambda: f"{st.normalize(pd.Series([1, 2, 100]), 'z-score').round(2).tolist()}")
+    check("3 对比", "退化数据不崩", _degenerate_group)
 
     # ---------- 要求 4：回归与关系方程 ----------
     check("4 回归", "连续因变量方程搜索", lambda: f"{len(mdl.search_equations(demo, '销售额', ['访客数', '广告投入', '气温'], top=6))} 个方程")
@@ -79,8 +80,9 @@ def main() -> int:
     check("4 回归", "重复标签自动剔除", lambda: mdl.drop_target_clones(credit, "是否流失", ["消费评分（0-5）", "年龄"])[1])
     check("4 回归", "残差诊断", lambda: {k: round(v, 3) for k, v in mdl.search_equations(demo, "销售额", ["气温"], top=1)[0].diagnostics.items() if k in ("shapiro_p", "durbin_watson", "bp_p")})
     check("4 回归", "逐步回归(连续)", lambda: f"{len(mdl.forward_selection(demo, '销售额', ['访客数', '广告投入', '气温', '客单价']))} 步")
-    check("4 回归", "逐步回归(二分类)", lambda: f"{len(mdl.forward_selection(credit, '是否流失', ['年龄', '月收入水平', '累计使用月数']))} 步")
+    check("4 回归", "逐步回归(二分类)", lambda: _stepwise_binary(credit))
     check("4 回归", "单变量模型族全覆盖", lambda: _families(demo))
+    check("4 回归", "0/1 虚拟变量单模型", lambda: _binary_single(demo))
 
     # ---------- 要求 附加：时序派生 ----------
     check("附加 派生", "分组派生不串行", lambda: _check_lag_no_leak(ashare))
@@ -134,6 +136,36 @@ def _families(ds):
     if not need.issubset(set(skipped)):
         raise AssertionError(f"负值自变量下未正确跳过：{skipped}")
     return f"{len(ok)}/{len(mdl.SINGLE_FAMILIES)} 族可用；气温含负值时自动跳过 {sorted(skipped)}"
+
+
+def _degenerate_group():
+    df = pd.DataFrame({"组": ["甲", "乙"] * 10, "值": [1.0] * 20})
+    ds = dsio.load_dataset_from_frame(df)
+    r = st.group_test(ds, "值", "组")
+    if r["method"] != "—":
+        raise AssertionError(f"常量列应提示无法检验，实际得到 {r['method']}")
+    return r["reason"][:24]
+
+
+def _binary_single(ds):
+    m = mdl.fit_single(ds, "销售额", "促销", "linear")
+    if m is None:
+        raise AssertionError("0/1 虚拟变量没有产出单变量线性模型")
+    return f"销售额 = {m.coef[0].value:.2f} + {m.coef[1].value:.2f}·促销，R²={m.metrics['r2']:.3f}"
+
+
+def _stepwise_binary(credit):
+    cols = ["年龄", "月收入水平", "累计使用月数"]
+    steps = mdl.forward_selection(credit, "是否流失", cols)
+    bt = mdl.binary_target(credit, "是否流失")
+    df = credit.df.copy()
+    df["流失标签"] = pd.Series(bt.y, index=df.index).map({0.0: "留存", 1.0: "流失"})
+    text_steps = mdl.forward_selection(dsio.load_dataset_from_frame(df), "流失标签", cols)
+    if not steps:
+        raise AssertionError("数值二分类没有产出逐步回归步骤")
+    if not text_steps:
+        raise AssertionError("字符串标签的二分类没有产出逐步回归步骤")
+    return f"数值标签 {len(steps)} 步；字符串标签 {len(text_steps)} 步"
 
 
 def _excel_roundtrip(ds):
@@ -194,6 +226,9 @@ def _ui_check():
 
 
 def _export_check():
+    import shutil
+    from types import SimpleNamespace
+
     from PySide6.QtWidgets import QApplication
 
     from app.ui.shell import MainWindow
@@ -203,17 +238,24 @@ def _export_check():
     win.load_path(CREDIT)
     win.tabs.setCurrentIndex(1)
     win.observer.refresh()
-    out = os.path.join(os.path.dirname(win.ds.source), "图表导出_审计")
+    base = win._chart_export_dir()
+    before = {d for d in os.listdir(base) if d.startswith("图表导出")}
     win.export_charts()
-    files = [f for f in os.listdir(os.path.dirname(win.ds.source)) if f.startswith("图表导出")]
-    newest = os.path.join(os.path.dirname(win.ds.source), sorted(files)[-1])
-    n = len(os.listdir(newest))
-    import shutil
-
-    shutil.rmtree(newest, ignore_errors=True)
+    created = sorted({d for d in os.listdir(base) if d.startswith("图表导出")} - before)
+    if not created:
+        raise AssertionError("没有生成导出目录")
+    out = os.path.join(base, created[-1])
+    n = len([f for f in os.listdir(out) if f.endswith(".png")])
+    shutil.rmtree(out, ignore_errors=True)
     if n == 0:
         raise AssertionError("导出目录为空")
-    return f"{n} 张 PNG"
+
+    # 目录数据集的落点必须是目录本身，而不是它的父目录
+    win.ds = SimpleNamespace(source=ASHARE + "（8 个文件）")
+    folder_out = win._chart_export_dir()
+    if os.path.normcase(os.path.abspath(folder_out)) != os.path.normcase(os.path.abspath(ASHARE)):
+        raise AssertionError(f"目录数据集的导出落点应为 {ASHARE}，实际 {folder_out}")
+    return f"{n} 张 PNG；目录数据集落点正确"
 
 
 def _theme_check():
@@ -225,11 +267,18 @@ def _theme_check():
     win = MainWindow()
     win.load_path(CREDIT)
     win.toggle_theme()
-    dark = "background: #16181d" in win.styleSheet()
+    sheet = win.styleSheet()
+    dark = "background: #16181d" in sheet
+    panel_dark = "QTextBrowser#Explain { background: #1d2026" in sheet
+    inline = win.explain_view.styleSheet()
     win.toggle_theme()
     if not dark:
         raise AssertionError("深色样式未生效")
-    return "浅/深可切换"
+    if not panel_dark:
+        raise AssertionError("深色样式未覆盖右侧结论面板")
+    if inline:
+        raise AssertionError(f"结论面板仍有硬编码样式：{inline[:40]}")
+    return "浅/深可切换，结论面板跟随主题"
 
 
 def _pyinstaller_check():

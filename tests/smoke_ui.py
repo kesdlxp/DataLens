@@ -60,6 +60,9 @@ def main() -> int:
         win.grab().save(os.path.join(SHOTS, f"{tag}.png"))
     if win.comparator.table.rowCount() == 0:
         problems.append("对比结果表为空")
+    headers = [win.comparator.table.horizontalHeaderItem(i).text() for i in range(win.comparator.table.columnCount())]
+    if "期间" not in headers:
+        problems.append(f"时间段对比表缺少期间列：{headers}")
 
     # ④ 回归
     win.tabs.setCurrentIndex(3)
@@ -77,9 +80,10 @@ def main() -> int:
         app.processEvents()
         win.grab().save(os.path.join(SHOTS, "05_model_selected.png"))
 
-    # 换一列因变量，确保不写死
+    # 换一列因变量，确保不写死；切换因变量会清空勾选，需重新全选
     for yname in win.ds.numeric_cols:
         win.modeler.y.setCurrentText(yname)
+        win.modeler.vars.set_all(True)
         win.modeler.refresh()
         app.processEvents()
         if win.modeler.eq_table.rowCount() == 0:

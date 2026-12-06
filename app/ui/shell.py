@@ -51,6 +51,7 @@ QListWidget { background: white; border: 1px solid #e6e8eb; border-radius: 8px; 
 QLabel[role="muted"] { color: #6b7280; }
 QLabel[role="hint"] { color: #9ca3af; }
 QFrame[role="line"] { color: #e6e8eb; }
+QTextBrowser#Explain { background: #ffffff; border: 1px solid #e6e8eb; border-radius: 8px; padding: 10px; }
 QDockWidget::title { background: #f3f4f6; padding: 6px 10px; }
 QStatusBar { background: #ffffff; color: #6b7280; }
 QCheckBox, QRadioButton { spacing: 6px; }
@@ -63,9 +64,16 @@ QToolBar { background: #1d2026; border-bottom: 1px solid #2a2e36; }
 QPushButton, QComboBox, QSpinBox, QDoubleSpinBox, QTableWidget, QListWidget {
   background: #1d2026; border-color: #343941; }
 QGroupBox#Card { background: #1d2026; border-color: #2a2e36; }
+QGroupBox#Card::title { color: #e5e7eb; }
 QHeaderView::section { background: #23272e; border-color: #2a2e36; }
+QTableWidget { gridline-color: #2a2e36; }
 QTabBar::tab { color: #9ca3af; }
 QTabBar::tab:selected { color: #60a5fa; border-bottom: 2px solid #60a5fa; }
+QLabel[role="muted"], QToolBar QLabel { color: #9ca3af; }
+QLabel[role="hint"] { color: #6b7280; }
+QTextBrowser#Explain { background: #1d2026; border-color: #2a2e36; }
+QDockWidget::title { background: #23272e; }
+QStatusBar { background: #1d2026; color: #9ca3af; }
 """
 
 
@@ -148,8 +156,8 @@ class MainWindow(QMainWindow):
 
         # 右侧结论面板
         self.explain_view = QTextBrowser()
+        self.explain_view.setObjectName("Explain")
         self.explain_view.setOpenExternalLinks(False)
-        self.explain_view.setStyleSheet("background:white;border:1px solid #e6e8eb;border-radius:8px;padding:10px;")
         rd = QWidget()
         rl = QVBoxLayout(rd)
         rl.setContentsMargins(6, 10, 10, 10)
@@ -325,7 +333,8 @@ class MainWindow(QMainWindow):
             head.setFont(f)
             self.var_list.addItem(head)
             for c in cols:
-                it = QListWidgetItem(f"{c.name}   {c.missing}缺")
+                missing = f"   {c.missing} 缺失" if c.missing else ""
+                it = QListWidgetItem(f"{c.name}{missing}")
                 it.setData(Qt.UserRole, c.name)
                 it.setToolTip(f"类型 {dsio.KIND_LABEL[c.kind]} / 原始 {c.original_dtype} / 取值 {c.distinct}")
                 self.var_list.addItem(it)
@@ -367,11 +376,21 @@ class MainWindow(QMainWindow):
             ("05e_收益率", self.tvm.p_plot),
         ]
 
+    def _chart_export_dir(self) -> str:
+        """图表导出的落点：单文件数据导出到文件同级，目录数据集导出到目录内部。"""
+        src = self.ds.source
+        if src.endswith("个文件）") and "（" in src:
+            src = src[: src.rindex("（")]
+        src = src.rstrip("\\/")
+        if os.path.isdir(src):
+            return src
+        return os.path.dirname(src) or os.getcwd()
+
     def export_charts(self):
         if self.ds is None:
             self.statusBar().showMessage("请先加载数据")
             return
-        out = os.path.join(os.path.dirname(self.ds.source), f"图表导出_{datetime.now():%m%d_%H%M}")
+        out = os.path.join(self._chart_export_dir(), f"图表导出_{datetime.now():%m%d_%H%M%S}")
         os.makedirs(out, exist_ok=True)
         saved = []
         for name, area in self._chart_areas():

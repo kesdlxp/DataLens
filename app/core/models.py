@@ -243,7 +243,9 @@ def fit_single(ds: Dataset, y_col: str, x_col: str, family_key: str) -> Optional
         return None
     x = pair[x_col].to_numpy(float)
     y = pair[y_col].to_numpy(float)
-    if len(np.unique(x)) < 3:
+    # 0/1 虚拟变量对线性/指数族是合法自变量，只有多项式需要 3 个以上取值才能识别
+    min_values = 3 if family_key.startswith("poly") else 2
+    if len(np.unique(x)) < min_values:
         return None
     if fam.requires_positive_x and (x <= 0).any():
         return None
@@ -426,13 +428,27 @@ def _vif(Z: np.ndarray) -> dict[int, float]:
     return out
 
 
+def _numeric_target(ds: Dataset, y_col: str) -> Optional[pd.Series]:
+    """把因变量转成数值；字符串二分类（流失/留存）按 binary_target 的 0/1 编码。"""
+    y = pd.to_numeric(ds.df[y_col], errors="coerce")
+    if y.notna().any():
+        return y
+    bt = binary_target(ds, y_col)
+    return pd.Series(bt.y, index=ds.df.index) if bt is not None else None
+
+
 def forward_selection(ds: Dataset, y_col: str, candidates: list[str], max_vars: int = 5, criterion: str = "bic") -> list[dict]:
     """逐步前向选择，按 AIC/BIC 决定加入哪个自变量，返回每一步的表。"""
-    keep = ds.df[[y_col] + candidates].notna().all(axis=1)
-    frame = ds.df.loc[keep, [y_col] + candidates]
-    y = pd.to_numeric(frame[y_col], errors="coerce").to_numpy(float)
-    if len(frame) < 20 or len(candidates) < 2 or not np.isfinite(y).all():
+    y_num = _numeric_target(ds, y_col)
+    if y_num is None or len(candidates) < 2:
         return []
+    frame = ds.df[list(candidates)].copy()
+    frame["__y"] = y_num
+    frame = frame.dropna()
+    frame = frame[np.isfinite(frame["__y"])]
+    if len(frame) < 20:
+        return []
+    y = frame.pop("__y").to_numpy(float)
     designs = {c: build_design(frame, [c]) for c in candidates}
     chosen: list[str] = []
     remaining = [c for c in candidates if designs[c][0].shape[1] > 1]
@@ -662,6 +678,8 @@ def drop_target_clones(ds: Dataset, y_col: str, x_cols: list[str]) -> tuple[list
         return list(x_cols), []
     binary_y = bt is not None
     frame = ds.df.assign(__y=yv)
+    # 缺失的因变量不参与"纯度/相关"判断，否则分组 sizes 与 means 的口径会不一致
+    frame = frame.dropna(subset=["__y"]).copy()
     keep, dropped = [], []
     for c in x_cols:
         s = frame[c]

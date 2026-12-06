@@ -136,8 +136,9 @@ def outlier_table(ds: Dataset, col: str, res: OutlierResult, limit: int = 50) ->
 
 # ---------------- 对比分析 ----------------
 def group_compare(ds: Dataset, col: str, by: str) -> pd.DataFrame:
-    """按类别列分组：描述统计 + 正态/方差齐性提示。"""
-    g = ds.df.groupby(ds.df[by].astype(str))[col]
+    """按类别列分组：描述统计 + 正态/方差齐性提示。缺失的分组值不单独成组。"""
+    sub = ds.df[ds.df[by].notna()]
+    g = sub.groupby(sub[by].astype(str))[col]
     out = pd.DataFrame(
         {
             "组别": g.size().index,
@@ -153,12 +154,32 @@ def group_compare(ds: Dataset, col: str, by: str) -> pd.DataFrame:
     return out.dropna(subset=["均值"]).reset_index(drop=True)
 
 
+def _run_group_test(data: list[np.ndarray], normal: bool) -> tuple[float, float, str]:
+    """按组数与正态性假设选择检验方法，返回 (统计量, p 值, 方法名)。"""
+    if len(data) == 2:
+        if normal:
+            stat, p = sps.ttest_ind(*data, equal_var=False)
+            return float(stat), float(p), "Welch t 检验"
+        stat, p = sps.mannwhitneyu(*data, alternative="two-sided")
+        return float(stat), float(p), "Mann-Whitney U 检验"
+    if normal:
+        stat, p = sps.f_oneway(*data)
+        return float(stat), float(p), "单因素 ANOVA"
+    stat, p = sps.kruskal(*data)
+    return float(stat), float(p), "Kruskal-Wallis 检验"
+
+
 def group_test(ds: Dataset, col: str, by: str) -> dict:
-    """组间差异检验：两组用 t / Mann-Whitney，多组用 ANOVA / Kruskal。"""
-    # 名称与数据一起保留，避免"剔掉不足两例的组"后名称与数据错位
+    """组间差异检验：两组用 t / Mann-Whitney，多组用 ANOVA / Kruskal。
+
+    常量列或全相同取值会让检验统计量无定义（scipy 直接抛 ValueError），
+    这里统一返回 method="—" 与原因，界面照常显示提示而不是让槽函数静默失败。
+    """
+    # 名称与数据一起保留，避免"剔掉不足两例的组"后名称与数据错位；缺失分组值不参与
+    sub = ds.df[ds.df[by].notna()]
     pairs = [
         (str(name), pd.to_numeric(grp[col], errors="coerce").dropna().values)
-        for name, grp in ds.df.groupby(ds.df[by].astype(str))
+        for name, grp in sub.groupby(sub[by].astype(str))
     ]
     groups = [(name, vals) for name, vals in pairs if len(vals) >= 2]
     if len(groups) < 2:
@@ -166,25 +187,18 @@ def group_test(ds: Dataset, col: str, by: str) -> dict:
     names = [name for name, _ in groups]
     data = [vals for _, vals in groups]
 
-    normal = all(len(g) >= 8 and sps.shapiro(g[: min(len(g), 500)]).pvalue > 0.05 for g in data)
-    if len(groups) == 2:
-        if normal:
-            stat, p = sps.ttest_ind(*data, equal_var=False)
-            method = "Welch t 检验"
-        else:
-            stat, p = sps.mannwhitneyu(*data, alternative="two-sided")
-            method = "Mann-Whitney U 检验"
-    else:
-        if normal:
-            stat, p = sps.f_oneway(*data)
-            method = "单因素 ANOVA"
-        else:
-            stat, p = sps.kruskal(*data)
-            method = "Kruskal-Wallis 检验"
+    try:
+        normal = all(len(g) >= 8 and sps.shapiro(g[: min(len(g), 500)]).pvalue > 0.05 for g in data)
+        stat, p, method = _run_group_test(data, normal)
+    except ValueError as e:  # 组内取值全相同等退化情况
+        return {"method": "—", "reason": f"数据退化，无法完成检验：{e}"}
+    if not np.isfinite(p):
+        return {"method": "—", "reason": "组内无方差，检验统计量无定义"}
+
     return {
         "method": method,
-        "statistic": float(stat),
-        "p_value": float(p),
+        "statistic": stat,
+        "p_value": p,
         "significant": bool(p < 0.05),
         "normal_assumption": normal,
         "groups": {name: round(float(np.mean(g)), 4) for name, g in groups},

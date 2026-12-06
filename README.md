@@ -1,6 +1,6 @@
 # DataLens — 数据分析与回归建模桌面软件
 
-面向"给定数据集 → 描述 → 对比 → 回归建模"的一体化桌面工具。列名不写死，单个 CSV / Excel / JSON、或整个同结构文件目录都能直接加载。已用两份真实数据验证：银行客户流失表（10,127 行）与上证 A 股日线面板（1095 个分文件）。
+面向"给定数据集 → 描述 → 对比 → 回归建模"的一体化桌面工具。列名不写死，单个 CSV / Excel / JSON、或整个同结构文件目录都能直接加载。已用两份真实数据验证：银行客户流失表（10,127 行）与上证 A 股日线面板（仓库内附 8 只股票样本，本地完整数据为 1095 个分文件）。
 
 ## 运行
 
@@ -23,7 +23,7 @@ python3 tests/smoke_real.py    # 用 data/samples 的两份真实数据走一遍
 python3 tests/smoke_dialogs.py # 驱动真实的文件/目录选择框：选中、确定、取消、空目录
 python3 tests/smoke_tvm.py     # 货币时间价值内核，逐条用课件口径手算值断言
 python3 tests/smoke_tvm_ui.py  # 页签⑤四个子面板的界面自检
-python3 tests/audit_features.py # 按作业七条要求逐项体检（36 项）
+python3 tests/audit_features.py # 按作业七条要求逐项体检（38 项）
 python3 -m pyflakes app        # 静态检查：未使用的导入/变量（pip install pyflakes）
 ```
 

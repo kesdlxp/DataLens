@@ -123,6 +123,7 @@ class OverviewTab(BaseTab):
             + ("<br><span style='color:#b45309'>⚠ " + "；".join(self.ds.warnings) + "</span>" if self.ds.warnings else "")
         )
         fill_table(self.table, self.ds.summary_frame())
+        self.preview_plot.clear()
         self.note("数据字典由列类型自动推断得到，未假设任何列名。时间列用于趋势与时间段对比，类别列用于分组对比。")
 
     def _preview(self):
@@ -206,6 +207,14 @@ class ObserverTab(BaseTab):
     def on_dataset(self):
         self.col.load(self.ds, prefer=(self.ds.numeric_cols[0] if self.ds.numeric_cols else None))
         self.xcol.load(self.ds, prefer=self.ds.index_col)
+        self._clear_view()
+
+    def _clear_view(self):
+        """换数据集时清掉旧图与旧表，避免与当前数据对不上。"""
+        fill_table(self.stat_table, None)
+        fill_table(self.out_table, None)
+        self.trend_plot.clear()
+        self.dist_plot.clear()
 
     def refresh(self):
         if self.ds is None or not self.col.currentText():
@@ -347,6 +356,9 @@ class ComparatorTab(BaseTab):
         self.g_group.setVisible(m == "group")
         self.c_group.setVisible(m == "columns")
         self.p_group.setVisible(m == "period")
+        # 切模式时顺手重算，否则界面显示的是上一种模式的旧结果
+        if self.ds is not None:
+            self.refresh()
 
     def on_dataset(self):
         first_num = self.ds.numeric_cols[0] if self.ds.numeric_cols else None
@@ -359,6 +371,9 @@ class ComparatorTab(BaseTab):
         self.colsel.load(self.ds)
         # 默认勾选前 4 个数值列，避免进来是空的
         self.colsel.set_checked(self.ds.numeric_cols[:4])
+        fill_table(self.table, None)
+        self.plot.clear()
+        self.test_lbl.setText("选择参数后点「对比」生成结果。")
 
     def refresh(self):
         if self.ds is None:
@@ -404,7 +419,10 @@ class ComparatorTab(BaseTab):
             mode = self.periodmode.currentText()
             pc = st.period_compare(self.ds, col, tc, freq, mode)
             self.plot.show_figure(plt_.plot_period_compare(pc, col, mode))
-            fill_table(self.table, pc.assign(period=lambda d: d["period"].astype(str)).drop(columns=["period"]).head(60))
+            # 期间列必须保留并放在第一列，否则表里看不出每一行对应哪个月/季
+            period_txt = pd.to_datetime(pc["period"]).dt.strftime("%Y-%m-%d")
+            tbl = pc.assign(期间=period_txt).drop(columns=["period"])
+            fill_table(self.table, tbl[["期间"] + [c for c in tbl.columns if c != "期间"]].head(60))
             up = int((pc["变化率"] > 0).sum())
             self.test_lbl.setText(
                 f"按 {self.freq.currentText()} 聚合后共 {len(pc)} 期，{up} 期上升、{len(pc)-up} 期下降；"
@@ -510,10 +528,11 @@ class ModelerTab(BaseTab):
 
         self.go.clicked.connect(self.refresh)
         self.eq_table.currentCellChanged.connect(self._show_model)
-        self.y.currentIndexChanged.connect(lambda: self.vars.load(self.ds, exclude=self.y.currentText()))
         self.results: list[mdl.ModelResult] = []
+        self.y.currentIndexChanged.connect(self._on_target_changed)
 
     def on_dataset(self):
+        self._clear_results()
         targets = [c for c in self.ds.numeric_cols] + [c for c in self.ds.binary_cols if c not in self.ds.numeric_cols]
         first = targets[0] if targets else None
         self.y.load_specific(self.ds, targets, prefer=first)
@@ -529,12 +548,27 @@ class ModelerTab(BaseTab):
     def _precheck(self, names: list[str]):
         self.vars.set_checked(names)
 
+    def _clear_results(self):
+        """清空上一组方程、参数表与图，避免它们挂在新因变量/新数据集下面。"""
+        self.results = []
+        for table in (self.eq_table, self.corr_table, self.step_table, self.param_table):
+            fill_table(table, None)
+        self.fit_plot.clear()
+        self.val_plot.clear()
+
+    def _on_target_changed(self):
+        self.vars.load(self.ds, exclude=self.y.currentText())
+        self._clear_results()
+        if self.ds is not None:
+            self.explain.emit("因变量已切换。勾选自变量后点「生成关系方程」。")
+
     def refresh(self):
         if self.ds is None:
             return
         y = self.y.currentText()
         xs = self.vars.selected()
         if not y or not xs:
+            self._clear_results()
             self.explain.emit("请指定一个因变量，并至少勾选一个自变量。")
             return
         keep, clones = mdl.drop_target_clones(self.ds, y, xs)
@@ -603,7 +637,9 @@ class ModelerTab(BaseTab):
         )
         params = m.equation_frame()
         if m.kind == "logit" and not params.empty:
-            params = params.assign(**{"优势比 OR": np.exp(params["系数"])})
+            # OR 用未四舍五入的原始系数算，避免 exp(四舍五入后系数) 的偏差
+            odds = {c.term: float(np.exp(c.value)) for c in m.coef}
+            params = params.assign(**{"优势比 OR": params["项"].map(odds)})
             params = params[["项", "系数", "标准误", "t 值", "p 值", "显著性", "优势比 OR"]].rename(
                 columns={"t 值": "z 值"}
             )

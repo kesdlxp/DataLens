@@ -413,10 +413,11 @@ def multi_period_simple_from_log(total_log: float) -> float:
 
 # ================= 八、久期与凸度 =================
 def pv_weights(cf: Sequence[float], y: float, k: float = 1) -> pd.DataFrame:
-    """各期现金流现值与权重，久期计算的基础表。
+    """各期现金流现值与权重，久期/凸度计算的基础表。
 
-    约定与 npv 一致：cf 的第 i 项发生在 i/k 年后（k = 每年付息次数），
-    用期利率 y/k 贴现，即 PV_i = CF_i/(1+y/k)^i。
+    这里的 cf 全部视为"未来各期现金流"：第 1 项发生在 1/k 年后，用期利率 y/k 贴现，
+    即 PV_i = CF_i/(1+y/k)^i。含初始投资（第 0 期）的现金流要先去掉 cf[0] 再传进来，
+    因为久期只对未来还本付息的现金流有定义；npv 则相反，cf[0] 是第 0 期、不贴现。
     """
     cf = list(map(float, cf))
     pv = [c / (1 + y / k) ** i for i, c in enumerate(cf, start=1)]

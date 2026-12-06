@@ -209,6 +209,8 @@ class TvmTab(QWidget):
         card.add(HLabel("课件口径：提前还款冲减本金、月还款额不变（于是期数缩短）；"
                         "LPR 浮动利率在每个自然年首个交易日重定价。"))
         lay.addWidget(card, 1)
+        self.l_mode.currentTextChanged.connect(self._sync_loan_inputs)
+        self._sync_loan_inputs()
 
         right = QVBoxLayout()
         self.l_plot = PlotArea("还款计划图")
@@ -220,6 +222,12 @@ class TvmTab(QWidget):
         right.addWidget(sp)
         lay.addLayout(right, 2)
         return w
+
+    def _sync_loan_inputs(self):
+        """提前还款与重定价只对等额本息生效，其他方式置灰，避免"填了不生效"。"""
+        annuity = self.l_mode.currentText() == "等额本息"
+        for w in (self.l_extra_k, self.l_extra_v, self.l_repricing):
+            w.setEnabled(annuity)
 
     def _run_loan(self):
         B = self.l_b.value()
@@ -357,19 +365,24 @@ class TvmTab(QWidget):
         card = Card("从当前数据集取价格列")
         self.p_col = ColumnCombo((KIND_NUMERIC,))
         self.p_group = ColumnCombo((KIND_CATEGORY,))
+        self.p_entity = QComboBox()
+        self.p_entity.setMinimumWidth(140)
+        self.p_entity.setEnabled(False)
         self.p_ppy = QSpinBox()
         self.p_ppy.setRange(1, 5000)
         self.p_ppy.setValue(252)
         self.p_ppy.setSuffix(" 期/年")
         card.add_row(QLabel("价格列"), self.p_col)
-        card.add_row(QLabel("分组（多实体必选）"), self.p_group)
+        card.add_row(QLabel("分组列（多实体时）"), self.p_group)
+        card.add_row(QLabel("实体"), self.p_entity)
         card.add_row(QLabel("每年期数"), self.p_ppy)
         run = QPushButton("计算收益率")
         run.setObjectName("Primary")
         run.clicked.connect(self._run_returns)
         card.add(run)
         card.add(HLabel("课件页 139–152 的数据练习是中兴通讯月收盘价；这里直接用你加载的数据集价格列，"
-                        "同一套公式对任何时间序列都成立。"))
+                        "同一套公式对任何时间序列都成立。多只股票时先选分组列，再选具体实体，"
+                        "否则会把不同实体的价格首尾相接算成一条假序列。"))
         lay.addWidget(card, 1)
 
         right = QVBoxLayout()
@@ -381,6 +394,7 @@ class TvmTab(QWidget):
         sp.setSizes([380, 240])
         right.addWidget(sp)
         lay.addLayout(right, 2)
+        self.p_group.currentIndexChanged.connect(self._reload_entities)
         return w
 
     def set_dataset(self, ds):
@@ -388,6 +402,18 @@ class TvmTab(QWidget):
         first = ds.numeric_cols[0] if ds.numeric_cols else None
         self.p_col.load(ds, prefer=first)
         self.p_group.load(ds, prefer=ds.group_col)
+        self._reload_entities()
+
+    def _reload_entities(self):
+        """分组列变化时刷新实体清单，避免"总是悄悄取第一只股票"。"""
+        self.p_entity.clear()
+        col = self.p_group.currentText() if self.ds is not None else ""
+        if not col or col not in self.ds.df.columns:
+            self.p_entity.setEnabled(False)
+            return
+        values = sorted({str(v) for v in self.ds.df[col].dropna().unique()})
+        self.p_entity.addItems(values[:500])
+        self.p_entity.setEnabled(bool(values))
 
     def _run_returns(self):
         if self.ds is None:
@@ -395,13 +421,29 @@ class TvmTab(QWidget):
             return
         col = self.p_col.currentText()
         gname = self.p_group.currentText()
+        entity = self.p_entity.currentText() if gname else ""
         df = self.ds.df
-        if gname:
-            df = df[df[gname] == df[gname].iloc[0]]
-        rep = tvm.returns_report(df, col)
+        if gname and entity:
+            df = df[df[gname].astype(str) == entity]
+        elif gname:
+            self.note("分组列没有可用取值，无法按实体计算收益率。")
+            return
+        # 收益率必须按时间顺序算；合并后的面板若不排序，滞后会跨行乱序
+        if self.ds.index_col and self.ds.index_col in df.columns:
+            df = df.sort_values(self.ds.index_col)
+        # 收益率要对价格取对数，0 或负数（如涨跌幅、成交额）算不出有意义的对数收益
+        prices = pd.to_numeric(df[col], errors="coerce").dropna()
+        if prices.empty or (prices <= 0).any():
+            self.p_plot.clear()
+            fill_table(self.p_table, None)
+            self.note(f"列「{col}」含有 0 或负数，不能当作价格取对数；请换一列（如收盘价）。")
+            return
+        ppy = float(self.p_ppy.value())
+        rep = tvm.returns_report(df, col, periods_per_year=ppy)
         if not rep:
             self.note(f"列「{col}」有效数值不足，无法计算收益率。")
             return
+        scope = f"实体「{entity}」" if entity else "整表"
         self.p_plot.show_figure(plt_.plot_returns(rep["价格"], rep["简单收益率"], rep["对数收益率"]))
         tbl = pd.DataFrame({
             "指标": ["区间简单收益", "对数收益之和", "由对数还原的简单收益", "可加性误差",
@@ -411,7 +453,8 @@ class TvmTab(QWidget):
         })
         fill_table(self.p_table, tbl.assign(数值=tbl["数值"].round(6)))
         self.note(
-            f"价格列 <b>{col}</b>（{len(rep['价格'])} 个点）：区间简单收益 {rep['多期简单收益']:.4%}，"
+            f"价格列 <b>{col}</b>（{scope}，{len(rep['价格'])} 个点，按每年 {ppy:g} 期年化）："
+            f"区间简单收益 {rep['多期简单收益']:.4%}，"
             f"对数收益之和 {rep['多期对数收益之和']:.6f}，还原回简单收益 {rep['由对数还原的简单收益']:.4%}，"
             f"两者误差 <b>{rep['可加性误差']:.2e}</b>。<br>"
             f"这就是课件里「对数收益率多期可相加」的实证：因为 e^r = FV/PV，逐期取对数后连乘变累加；"

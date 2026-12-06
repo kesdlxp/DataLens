@@ -14,6 +14,7 @@ from matplotlib.figure import Figure  # noqa: E402
 from scipy import stats as sps  # noqa: E402
 
 from . import stats as st  # noqa: E402
+from . import tvm  # noqa: E402
 
 # ---------- 统一视觉规范 ----------
 INK = "#1f2937"
@@ -206,6 +207,7 @@ def plot_range_profile(s: pd.Series, col: str) -> Figure:
 
 # ================= 对比分析 =================
 def plot_group_compare(df: pd.DataFrame, col: str, by: str, kind: str = "box") -> Figure:
+    df = df[df[by].notna()]
     groups = sorted(df[by].astype(str).unique())[:12]
     data = [pd.to_numeric(df.loc[df[by].astype(str) == g, col], errors="coerce").dropna().values for g in groups]
     f, a = _fig(9.2, 4.6)
@@ -466,10 +468,8 @@ def plot_loan_schedule(schedule: pd.DataFrame, title: str) -> Figure:
 
 
 def plot_npv_curve(cf, r_lo: float, r_hi: float, irr_value) -> Figure:
-    from ..core import tvm as _tvm
-
     rs = np.linspace(r_lo, r_hi, 300)
-    vals = [_tvm.npv(cf, float(r)) for r in rs]
+    vals = [tvm.npv(cf, float(r)) for r in rs]
     f, a = _fig(6.8, 4.4)
     a.plot(rs * 100, vals, color=PALETTE[0], lw=2)
     a.axhline(0, color=INK, lw=0.9)
