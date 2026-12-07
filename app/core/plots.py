@@ -169,7 +169,9 @@ def plot_distribution(s: pd.Series, col: str, bounds: tuple[float, float] | None
     v = s.dropna()
     a1.hist(v, bins=min(60, max(12, int(np.sqrt(len(v))))), color=PALETTE[0], alpha=0.75, density=True)
     try:
-        v.astype(float).plot.kde(ax=a1, color=PALETTE[1], lw=1.8, grid=False)
+        # KDE 随样本量增长很快；超过 5000 点时抽样画形状，视觉上无差别
+        sample = v if len(v) <= 5000 else v.sample(5000, random_state=0)
+        sample.astype(float).plot.kde(ax=a1, color=PALETTE[1], lw=1.8, grid=False)
     except Exception:
         pass
     if bounds and np.isfinite(bounds[0]):
@@ -265,7 +267,11 @@ def plot_period_compare(pc: pd.DataFrame, col: str, mode: str) -> Figure:
     _title(a1, f"时间聚合与{mode}")
     a1.legend(fontsize=8, framealpha=0.92, edgecolor=GRID)
     colors = [PALETTE[2] if (r or 0) >= 0 else PALETTE[5] for r in pc["变化率"].fillna(0)]
-    a2.bar(p, pc["变化率"] * 100, color=colors, alpha=0.85)
+    # 日频数据可能上千个柱子，逐根绘制会慢到几秒；点数多时改用折线
+    if len(pc) > 500:
+        a2.plot(p, pc["变化率"] * 100, color=PALETTE[3], lw=1.0)
+    else:
+        a2.bar(p, pc["变化率"] * 100, color=colors, alpha=0.85)
     a2.axhline(0, color=INK, lw=0.8)
     a2.set_ylabel("变化率 (%)")
     _title(a2, f"{mode}变化率")

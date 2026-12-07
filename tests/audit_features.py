@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import sys
 import traceback
-
 import _support  # noqa: F401,E402  Windows 控制台切 UTF-8，避免打印 ✓ 等符号时崩溃
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -68,6 +67,7 @@ def main() -> int:
     check("3 对比", "时间段同比", lambda: f"{len(st.period_compare(demo, '销售额', '日期', 'M', '同比'))} 期")
     check("3 对比", "归一化", lambda: f"{st.normalize(pd.Series([1, 2, 100]), 'z-score').round(2).tolist()}")
     check("3 对比", "退化数据不崩", _degenerate_group)
+    check("3 对比", "效应量与事后比较", lambda: _effect_and_posthoc(demo))
 
     # ---------- 要求 4：回归与关系方程 ----------
     check("4 回归", "连续因变量方程搜索", lambda: f"{len(mdl.search_equations(demo, '销售额', ['访客数', '广告投入', '气温'], top=6))} 个方程")
@@ -83,6 +83,7 @@ def main() -> int:
     check("4 回归", "逐步回归(二分类)", lambda: _stepwise_binary(credit))
     check("4 回归", "单变量模型族全覆盖", lambda: _families(demo))
     check("4 回归", "0/1 虚拟变量单模型", lambda: _binary_single(demo))
+    check("4 回归", "纯类别自变量不崩", lambda: _categorical_only(demo))
 
     # ---------- 要求 附加：时序派生 ----------
     check("附加 派生", "分组派生不串行", lambda: _check_lag_no_leak(ashare))
@@ -91,6 +92,7 @@ def main() -> int:
     # ---------- 要求 5：界面（离屏驱动） ----------
     check("5 界面", "主窗口四页", lambda: _ui_check())
     check("5 界面", "导出图表", lambda: _export_check())
+    check("5 界面", "导出 HTML 报告", lambda: _report_check())
     check("5 界面", "深色主题切换", lambda: _theme_check())
 
     # ---------- 要求 7：独立软件 ----------
@@ -168,6 +170,28 @@ def _stepwise_binary(credit):
     return f"数值标签 {len(steps)} 步；字符串标签 {len(text_steps)} 步"
 
 
+def _effect_and_posthoc(demo):
+    t = st.group_test(demo, "销售额", "渠道")
+    eff = t.get("effect") or {}
+    value = float(eff.get("value", float("nan")))
+    if not (value == value):  # nan
+        raise AssertionError("没有给出效应量")
+    ph = t.get("posthoc") or []
+    if len(ph) != 3:  # 三个渠道 -> 3 对
+        raise AssertionError(f"事后比较应有 3 对，实际 {len(ph)}")
+    return f"{eff['label']}={value:.3f}，事后比较 {len(ph)} 对"
+
+
+def _categorical_only(demo):
+    cr = mdl.correlations_for(demo, "促销", ["渠道"])
+    cols = ["自变量", "Pearson r", "p 值", "Spearman ρ", "方向", "强度"]
+    if list(cr.columns) != cols:
+        raise AssertionError(f"空相关表缺少列：{list(cr.columns)}")
+    if not cr.empty:
+        raise AssertionError("纯类别自变量不应产生 Pearson 相关行")
+    return "空相关表带列名，未抛 KeyError"
+
+
 def _excel_roundtrip(ds):
     path = os.path.join(ROOT, "artifacts", "_audit.xlsx")
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -212,6 +236,8 @@ def _ui_check():
     win.resize(1400, 860)
     win.load_path(CREDIT)
     app.processEvents()
+    if win.overview.preview_table.rowCount() == 0:
+        raise AssertionError("数据预览表为空")
     tabs = win.tabs.count()
     win.tabs.setCurrentIndex(3)
     win.modeler.y.load_specific(win.ds, list(win.ds.numeric_cols) + list(win.ds.binary_cols), prefer="是否流失")
@@ -256,6 +282,34 @@ def _export_check():
     if os.path.normcase(os.path.abspath(folder_out)) != os.path.normcase(os.path.abspath(ASHARE)):
         raise AssertionError(f"目录数据集的导出落点应为 {ASHARE}，实际 {folder_out}")
     return f"{n} 张 PNG；目录数据集落点正确"
+
+
+def _report_check():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.load_path(os.path.join(ROOT, "data", "demo_sales.csv"))
+    win.overview._preview()
+    win.tabs.setCurrentIndex(3)
+    win.modeler.y.setCurrentText("销售额")
+    win.modeler.vars.set_all(True)
+    win.modeler.refresh()
+    app.processEvents()
+
+    path = os.path.join(ROOT, "artifacts", "_report_audit.html")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    win.export_report(path)
+    if not os.path.exists(path):
+        raise AssertionError("报告文件没有生成")
+    text = open(path, encoding="utf-8").read()
+    os.remove(path)
+    for key in ("数据概览", "回归方程与参数", "<img"):
+        if key not in text:
+            raise AssertionError(f"报告缺少「{key}」")
+    return f"{len(text) // 1024} KB，含表格与内嵌图"
 
 
 def _theme_check():

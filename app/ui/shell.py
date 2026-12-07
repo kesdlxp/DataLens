@@ -1,8 +1,12 @@
 """主窗口：工具栏 + 左侧变量树 + 中间功能页 + 右侧结论面板。"""
 from __future__ import annotations
 
+import base64
+import html as htmllib
 import os
+import re
 from datetime import datetime
+from io import BytesIO
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont
@@ -18,6 +22,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QTableWidget,
     QTabWidget,
     QTextBrowser,
     QToolBar,
@@ -103,6 +108,7 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         for text, slot in [
             ("导出图表", self.export_charts),
+            ("导出报告…", self.export_report),
             ("深色/浅色", self.toggle_theme),
         ]:
             act = QAction(text, self)
@@ -402,10 +408,102 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"已导出 {len(saved)} 张图到 {out}")
         QDesktopServices.openUrl(QUrl.fromLocalFile(out))
 
+    # ---------- 分析报告 ----------
+    @staticmethod
+    def _table_html(table: QTableWidget) -> str:
+        cols, rows = table.columnCount(), table.rowCount()
+        if cols == 0 or rows == 0:
+            return "<p class='empty'>（暂无结果）</p>"
+        head = "".join(
+            f"<th>{htmllib.escape(table.horizontalHeaderItem(i).text() if table.horizontalHeaderItem(i) else '')}</th>"
+            for i in range(cols)
+        )
+        body = []
+        for r in range(rows):
+            cells = []
+            for c in range(cols):
+                item = table.item(r, c)
+                cells.append(f"<td>{htmllib.escape(item.text() if item else '')}</td>")
+            body.append("<tr>" + "".join(cells) + "</tr>")
+        return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(body)}</tbody></table>"
+
+    @staticmethod
+    def _figure_html(area) -> str:
+        fig = area.current_figure() if area else None
+        if fig is None:
+            return ""
+        buf = BytesIO()
+        try:
+            fig.savefig(buf, format="png", dpi=110)
+        except Exception:
+            return ""
+        data = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"<figure><img src='data:image/png;base64,{data}' alt='图'/></figure>"
+
+    def export_report(self, path: str | None = None):
+        """把当前数据字典、各页结果与已生成的图导出为一份 HTML 报告。
+
+        path 为空时弹出保存框；传入路径则直接写入（自检脚本走这条路）。
+        """
+        if self.ds is None:
+            self.statusBar().showMessage("请先加载数据")
+            return
+        if path is None:
+            start = os.path.join(self._chart_export_dir(), "DataLens分析报告.html")
+            dlg = QFileDialog(self, "保存分析报告", start, "HTML 报告 (*.html)")
+            dlg.setAcceptMode(QFileDialog.AcceptSave)
+            dlg.setDefaultSuffix("html")
+            dlg.setOption(QFileDialog.DontUseNativeDialog, True)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            files = dlg.selectedFiles()
+            if not files:
+                return
+            path = files[0]
+        if not path.lower().endswith((".html", ".htm")):
+            path += ".html"
+
+        info = f"<p><b>{self.ds.shape_text}</b>　来源：{htmllib.escape(self.ds.source)}</p>"
+        if self.ds.warnings:
+            info += "<ul>" + "".join(f"<li>{htmllib.escape(w)}</li>" for w in self.ds.warnings) + "</ul>"
+
+        plain_explain = re.sub(r"<[^>]+>", "", self.comparator.test_lbl.text())
+        sections = [
+            ("数据概览", info + self._table_html(self.overview.table)),
+            ("数据预览（前 200 行）", self._table_html(self.overview.preview_table)),
+            ("描述统计与异常值", self._table_html(self.observer.stat_table) + self._table_html(self.observer.out_table)),
+            ("对比分析", f"<p>{htmllib.escape(plain_explain)}</p>" + self._table_html(self.comparator.table)),
+            ("回归方程与参数", self._table_html(self.modeler.eq_table) + self._table_html(self.modeler.param_table)),
+        ]
+        body = "".join(f"<section><h2>{title}</h2>{content}</section>" for title, content in sections)
+        figs = "".join(self._figure_html(area) for _, area in self._chart_areas())
+
+        doc = f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>DataLens 分析报告</title>
+<style>
+body {{ font-family: "Microsoft YaHei", "PingFang SC", sans-serif; margin: 32px; color: #1f2937; }}
+h1 {{ font-size: 22px; }} h2 {{ font-size: 16px; border-left: 4px solid #2563eb; padding-left: 8px; margin-top: 28px; }}
+table {{ border-collapse: collapse; width: 100%; font-size: 12px; margin: 8px 0; }}
+th, td {{ border: 1px solid #e5e7eb; padding: 4px 6px; text-align: right; }}
+th {{ background: #f3f4f6; }} td:first-child, th:first-child {{ text-align: left; }}
+figure {{ margin: 12px 0; }} img {{ max-width: 100%; border: 1px solid #e5e7eb; }}
+.empty {{ color: #9ca3af; }} .meta {{ color: #6b7280; font-size: 12px; }}
+</style></head><body>
+<h1>DataLens 分析报告</h1>
+<p class="meta">生成时间：{datetime.now():%Y-%m-%d %H:%M:%S}　数据：{htmllib.escape(os.path.basename(self.ds.source))}</p>
+{body}
+<section><h2>图表</h2>{figs or "<p class='empty'>（暂无图表，先在对应页签生成后再导出）</p>"}</section>
+</body></html>"""
+
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(doc)
+        except OSError as e:
+            self.statusBar().showMessage(f"报告保存失败：{e}")
+            return
+        self.statusBar().showMessage(f"报告已保存：{path}")
+
     def toggle_theme(self):
         self._dark = not self._dark
         self.setStyleSheet(STYLE + DARK if self._dark else STYLE)
-        # 画布是 matplotlib 画的，不会跟随 Qt 样式表重绘，需要手动重画
-        for _, area in self._chart_areas():
-            if area is not None and area.canvas is not None:
-                area.canvas.draw_idle()
+        # matplotlib 画布不受 Qt 样式表影响，无需重绘（重绘大图会卡 1-2 秒）

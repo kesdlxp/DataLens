@@ -1,16 +1,19 @@
 """界面通用控件：列选择器、图表容器、卡片与若干排版小工具。"""
 from __future__ import annotations
 
+import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QComboBox,
+    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QVBoxLayout,
     QWidget,
 )
@@ -125,28 +128,48 @@ class ColumnList(QWidget):
 
 
 class PlotArea(QWidget):
-    """承载一张可替换的 Figure。"""
+    """承载一张可替换的 Figure，并支持滚轮缩放 / 拖动平移 / 双击复位 / 右键保存。
+
+    没有采用 matplotlib 的整条导航工具栏：模型页一屏放两张图时，工具栏会挤占
+    本就紧张的绘图高度；这里把交互做成"直接在图上操作"，不占布局空间。
+    """
 
     def __init__(self, placeholder: str = "请选择数据与参数后生成图表", parent: QWidget | None = None):
         super().__init__(parent)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
         self.hint = QLabel(placeholder)
         self.hint.setAlignment(Qt.AlignCenter)
         self.hint.setProperty("role", "hint")
         lay.addWidget(self.hint)
         self.canvas: FigureCanvasQTAgg | None = None
+        self._home: list[tuple[tuple, tuple]] = []
+        self._pan: tuple | None = None
 
+    # ---------- 生命周期 ----------
     def show_figure(self, fig) -> None:
         self.clear()
         self.hint.hide()
         self.canvas = FigureCanvasQTAgg(fig)
         self.canvas.setParent(self)
+        self.canvas.setToolTip("滚轮缩放 · 按住左键拖动平移 · 双击复位 · 右键保存图片")
         self.layout().addWidget(self.canvas)
-        self.canvas.draw_idle()
+        self._home = [(ax.get_xlim(), ax.get_ylim()) for ax in fig.axes]
+        c = self.canvas
+        c.mpl_connect("scroll_event", self._on_scroll)
+        c.mpl_connect("button_press_event", self._on_press)
+        c.mpl_connect("motion_notify_event", self._on_motion)
+        c.mpl_connect("button_release_event", self._on_release)
+        c.mpl_connect("button_press_event", self._on_double)
+        c.setContextMenuPolicy(Qt.CustomContextMenu)
+        c.customContextMenuRequested.connect(self._context_menu)
+        c.draw_idle()
 
     def clear(self) -> None:
         """撤掉当前图并重新显示占位提示（换数据集或换参数时避免旧图误导）。"""
+        self._pan = None
+        self._home = []
         if self.canvas is not None:
             self.layout().removeWidget(self.canvas)
             self.canvas.setParent(None)
@@ -155,6 +178,81 @@ class PlotArea(QWidget):
 
     def current_figure(self):
         return self.canvas.figure if self.canvas else None
+
+    # ---------- 交互 ----------
+    def _on_scroll(self, event) -> None:
+        ax = event.inaxes
+        if ax is None or event.xdata is None or event.ydata is None:
+            return
+        factor = 1.25 if event.button == "down" else 0.8
+        x0, x1 = ax.get_xlim()
+        ax.set_xlim(event.xdata - (event.xdata - x0) * factor, event.xdata + (x1 - event.xdata) * factor)
+        if ax.get_yscale() == "log":
+            y0, y1 = ax.get_ylim()
+            if y0 > 0 and y1 > 0 and event.ydata > 0:
+                lo, hi, y = np.log10(y0), np.log10(y1), np.log10(event.ydata)
+                ax.set_ylim(10 ** (y - (y - lo) * factor), 10 ** (y + (hi - y) * factor))
+        else:
+            y0, y1 = ax.get_ylim()
+            ax.set_ylim(event.ydata - (event.ydata - y0) * factor, event.ydata + (y1 - event.ydata) * factor)
+        self.canvas.draw_idle()
+
+    def _on_press(self, event) -> None:
+        if event.dblclick:
+            return
+        if event.button == 1 and event.inaxes is not None and event.xdata is not None:
+            ax = event.inaxes
+            self._pan = (ax, event.xdata, event.ydata, ax.get_xlim(), ax.get_ylim())
+            self.canvas.setCursor(Qt.ClosedHandCursor)
+
+    def _on_motion(self, event) -> None:
+        if self._pan is None or event.xdata is None or event.ydata is None:
+            return
+        ax, x0, y0, xlim, ylim = self._pan
+        dx, dy = event.xdata - x0, event.ydata - y0
+        ax.set_xlim(xlim[0] - dx, xlim[1] - dx)
+        ax.set_ylim(ylim[0] - dy, ylim[1] - dy)
+        self.canvas.draw_idle()
+
+    def _on_release(self, event) -> None:
+        if self._pan is not None:
+            self._pan = None
+            self.canvas.unsetCursor()
+
+    def _on_double(self, event) -> None:
+        if event.dblclick:
+            self.reset_view()
+
+    def reset_view(self) -> None:
+        if self.canvas is None or not self._home:
+            return
+        for ax, (xlim, ylim) in zip(self.canvas.figure.axes, self._home):
+            ax.set_xlim(xlim)
+            ax.set_ylim(ylim)
+        self.canvas.draw_idle()
+
+    def _context_menu(self, pos) -> None:
+        if self.canvas is None:
+            return
+        menu = QMenu(self)
+        act_save = menu.addAction("保存图片…")
+        act_reset = menu.addAction("重置缩放")
+        chosen = menu.exec(self.canvas.mapToGlobal(pos))
+        if chosen is act_save:
+            self._save_image()
+        elif chosen is act_reset:
+            self.reset_view()
+
+    def _save_image(self) -> None:
+        fig = self.current_figure()
+        if fig is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "保存图片", "chart.png", "PNG 图片 (*.png)")
+        if not path:
+            return
+        if not path.lower().endswith(".png"):
+            path += ".png"
+        fig.savefig(path, dpi=170)
 
 
 class Card(QGroupBox):

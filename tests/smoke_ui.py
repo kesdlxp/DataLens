@@ -30,12 +30,24 @@ def main() -> int:
     win.load_path(DATA)
     win.show()
     app.processEvents()
+    if win.overview.preview_table.rowCount() == 0:
+        problems.append("数据预览表为空")
+    if win.overview.preview_plot.canvas is not None:
+        problems.append("初始状态不应已有画布")
 
     problems = []
 
     # ① 总览
     win.tabs.setCurrentIndex(0)
     win.overview._preview()
+    area = win.overview.preview_plot
+    ax0 = area.canvas.figure.axes[0]
+    from types import SimpleNamespace
+
+    xm = sum(ax0.get_xlim()) / 2
+    ym = sum(ax0.get_ylim()) / 2
+    area._on_scroll(SimpleNamespace(inaxes=ax0, xdata=xm, ydata=ym, button="up"))
+    area.reset_view()  # 图表交互复位不应报错
     app.processEvents()
     win.grab().save(os.path.join(SHOTS, "01_overview.png"))
 

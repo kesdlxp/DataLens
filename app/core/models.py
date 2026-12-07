@@ -135,6 +135,14 @@ FAMILY_BY_KEY = {f.key: f for f in SINGLE_FAMILIES}
 
 # 搜索方程时最多纳入多少个自变量，避免组合数爆炸
 MAX_SEARCH_VARS = 10
+# 两两组合只在"与因变量关联最强"的若干个变量里枚举：20 个变量全组合是 190 对，
+# 每个都要拟合 + 交叉验证，界面会卡十几秒；取前 8 个是覆盖率与速度的折中。
+MAX_PAIR_VARS = 6
+
+# 同一份数据、同一组参数的搜索结果缓存起来：重复点「生成」或切换结果行时秒开。
+# 用 Dataset.uid 判断是不是同一份数据，避免不同数据表拿到同一个缓存。
+_SEARCH_CACHE: dict[tuple, list[ModelResult]] = {}
+_SEARCH_CACHE_MAX = 12
 
 
 # ---------------- 拟合与诊断 ----------------
@@ -596,7 +604,7 @@ def fit_logit(ds: Dataset, y_col: str, x_cols: list[str]) -> Optional[ModelResul
         ok = True
         for f in np.array_split(idx, 5):
             tr = np.setdiff1d(idx, f)
-            fold = _fit_irls(X[tr], y[tr], max_iter=40, check_convergence=False)
+            fold = _fit_irls(X[tr], y[tr], max_iter=25, check_convergence=False)
             if fold is None:
                 ok = False
                 break
@@ -707,12 +715,41 @@ def drop_target_clones(ds: Dataset, y_col: str, x_cols: list[str]) -> tuple[list
     return keep, dropped
 
 
-def _candidate_subsets(pool: list[str]) -> list[list[str]]:
-    """两两组合，外加（变量多于两个时）全部变量一起上的整体模型。"""
-    subsets = [[pool[i], pool[j]] for i in range(len(pool)) for j in range(i + 1, len(pool))]
+def _candidate_subsets(pool: list[str], pair_pool: list[str]) -> list[list[str]]:
+    """两两组合只在 pair_pool 内枚举；整体模型仍用全部 pool。"""
+    subsets = [[pair_pool[i], pair_pool[j]] for i in range(len(pair_pool)) for j in range(i + 1, len(pair_pool))]
     if len(pool) > 2:
         subsets.append(list(pool))
     return subsets
+
+
+def _association_score(ds: Dataset, y_col: str, x_col: str) -> float:
+    """单变量与因变量的关联强度：数值列用 |r|，类别列用组间平方和占比 eta²。"""
+    y = _numeric_target(ds, y_col)
+    if y is None:
+        return 0.0
+    frame = pd.DataFrame({"x": ds.df[x_col], "y": y}).dropna()
+    if len(frame) < 10:
+        return 0.0
+    if pd.api.types.is_numeric_dtype(frame["x"]):
+        r = frame["x"].corr(frame["y"])
+        return float(abs(r)) if np.isfinite(r) else 0.0
+    g = frame.groupby(frame["x"].astype(str))["y"]
+    sizes = g.size().to_numpy(float)
+    means = g.mean().to_numpy(float)
+    mu = float(frame["y"].mean())
+    sst = float(((frame["y"] - mu) ** 2).sum())
+    if sst <= 0:
+        return 0.0
+    return float((sizes * (means - mu) ** 2).sum() / sst)
+
+
+def _pair_pool(ds: Dataset, y_col: str, pool: list[str]) -> list[str]:
+    """组合搜索的候选池：变量不多就全用，多了按关联强度取前 MAX_PAIR_VARS 个。"""
+    if len(pool) <= MAX_PAIR_VARS:
+        return list(pool)
+    ranked = sorted(pool, key=lambda c: _association_score(ds, y_col, c), reverse=True)
+    return ranked[:MAX_PAIR_VARS]
 
 
 def _top_unique(results: list[ModelResult], top: int) -> list[ModelResult]:
@@ -728,10 +765,12 @@ def _top_unique(results: list[ModelResult], top: int) -> list[ModelResult]:
     return unique[:top]
 
 
-def _search_logit_equations(ds: Dataset, y_col: str, pool: list[str], min_r2: float, top: int) -> list[ModelResult]:
+def _search_logit_equations(
+    ds: Dataset, y_col: str, pool: list[str], pair_pool: list[str], min_r2: float, top: int
+) -> list[ModelResult]:
     """二分类因变量：以 Logistic 为主，线性概率模型只作对照。"""
     results: list[ModelResult] = []
-    for subset in [[c] for c in pool] + _candidate_subsets(pool):
+    for subset in [[c] for c in pool] + _candidate_subsets(pool, pair_pool):
         r = fit_logit(ds, y_col, subset)
         if r is not None:
             results.append(r)
@@ -748,7 +787,7 @@ def _search_logit_equations(ds: Dataset, y_col: str, pool: list[str], min_r2: fl
 
 
 def _search_ols_equations(
-    ds: Dataset, y_col: str, x_cols: list[str], pool: list[str], min_r2: float, top: int
+    ds: Dataset, y_col: str, x_cols: list[str], pool: list[str], pair_pool: list[str], min_r2: float, top: int
 ) -> list[ModelResult]:
     """连续因变量：单变量枚举全部模型族 + 两两/整体多元线性。"""
     def acceptable(r: Optional[ModelResult]) -> bool:
@@ -760,7 +799,7 @@ def _search_ols_equations(
             r = fit_single(ds, y_col, xc, fam.key)
             if acceptable(r):
                 results.append(r)
-    for subset in _candidate_subsets(pool):
+    for subset in _candidate_subsets(pool, pair_pool):
         r = fit_multi(ds, y_col, subset)
         if acceptable(r):
             results.append(r)
@@ -784,12 +823,27 @@ def search_equations(ds: Dataset, y_col: str, x_cols: list[str], min_r2: float =
 
     连续因变量枚举 7 个单变量模型族与多元线性组合；二分类因变量自动改走 Logistic，
     并保留一个线性概率模型作对照（提醒它的预测值可能越出 [0,1]）。
+
+    为了不让界面卡住，两两组合只在与因变量关联最强的 MAX_PAIR_VARS 个变量内枚举，
+    整体模型仍使用全部候选；同一份数据 + 同一组参数的结果会命中缓存。
     """
+    cache_key = (ds.uid, y_col, tuple(x_cols), round(float(min_r2), 6), int(top))
+    cached = _SEARCH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
     x_cols, _clones = drop_target_clones(ds, y_col, x_cols)
     pool = list(x_cols)[:MAX_SEARCH_VARS]
+    pair_pool = _pair_pool(ds, y_col, pool)
     if binary_target(ds, y_col) is not None:
-        return _search_logit_equations(ds, y_col, pool, min_r2, top)
-    return _search_ols_equations(ds, y_col, x_cols, pool, min_r2, top)
+        result = _search_logit_equations(ds, y_col, pool, pair_pool, min_r2, top)
+    else:
+        result = _search_ols_equations(ds, y_col, x_cols, pool, pair_pool, min_r2, top)
+
+    if len(_SEARCH_CACHE) >= _SEARCH_CACHE_MAX:
+        _SEARCH_CACHE.pop(next(iter(_SEARCH_CACHE)))
+    _SEARCH_CACHE[cache_key] = result
+    return result
 
 
 def correlations_for(ds: Dataset, y_col: str, x_cols: list[str]) -> pd.DataFrame:
@@ -813,7 +867,11 @@ def correlations_for(ds: Dataset, y_col: str, x_cols: list[str]) -> pd.DataFrame
             "方向": "正相关" if pear.statistic > 0 else "负相关",
             "强度": _strength(abs(pear.statistic)),
         })
-    return pd.DataFrame(rows).sort_values("Pearson r", key=lambda s: s.abs(), ascending=False).reset_index(drop=True)
+    # 没有可用的数值自变量时也要返回带列名的空表，界面与排序不能因此报 KeyError
+    table = pd.DataFrame(rows, columns=["自变量", "Pearson r", "p 值", "Spearman ρ", "方向", "强度"])
+    if table.empty:
+        return table
+    return table.sort_values("Pearson r", key=lambda s: s.abs(), ascending=False).reset_index(drop=True)
 
 
 def _strength(a: float) -> str:

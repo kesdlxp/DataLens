@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import glob
 import os
+import uuid
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -62,6 +63,8 @@ class Dataset:
     warnings: list[str] = field(default_factory=list)
     index_col: Optional[str] = None
     group_col: Optional[str] = None
+    # 每次加载/派生都生成新 id，供模型结果缓存判断"是不是同一份数据"
+    uid: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     # ---------- 便捷访问 ----------
     @property

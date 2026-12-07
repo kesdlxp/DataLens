@@ -88,7 +88,8 @@ def detect_outliers(ds: Dataset, col: str, method_key: str, sensitivity: float =
             from sklearn.ensemble import IsolationForest
 
             cont = min(0.5 * 0.05 * sensitivity + 0.001, 0.4)
-            model = IsolationForest(contamination=cont, random_state=0, n_estimators=200)
+            # 200 棵树在 3 万行上要约 4 秒；100 棵的结果差异很小，交互更跟手
+            model = IsolationForest(contamination=cont, random_state=0, n_estimators=100)
             lab = model.fit_predict(v.to_frame(col))
             mask = pd.Series(False, index=ds.df.index)
             mask.loc[v.index[lab == -1]] = True
@@ -169,6 +170,54 @@ def _run_group_test(data: list[np.ndarray], normal: bool) -> tuple[float, float,
     return float(stat), float(p), "Kruskal-Wallis 检验"
 
 
+def _effect_size(groups: list[tuple[str, np.ndarray]]) -> dict:
+    """效应量：两组给 Cohen's d（合并标准差），多组给 η²（组间方差占比）。"""
+    data = [vals for _, vals in groups]
+    if len(data) == 2:
+        a, b = data
+        na, nb = len(a), len(b)
+        pooled_var = ((na - 1) * np.var(a, ddof=1) + (nb - 1) * np.var(b, ddof=1)) / max(na + nb - 2, 1)
+        pooled = float(np.sqrt(max(pooled_var, 0.0)))
+        d = float((np.mean(a) - np.mean(b)) / pooled) if pooled > 0 else float("nan")
+        return {"label": "Cohen's d", "value": d}
+    allv = np.concatenate(data) if data else np.array([])
+    mu = float(np.mean(allv)) if len(allv) else float("nan")
+    sst = float(((allv - mu) ** 2).sum()) if len(allv) else 0.0
+    ssb = float(sum(len(v) * (np.mean(v) - mu) ** 2 for v in data))
+    return {"label": "η²（组间方差占比）", "value": ssb / sst if sst > 0 else float("nan")}
+
+
+def _posthoc(groups: list[tuple[str, np.ndarray]], names: list[str], normal: bool) -> list[dict]:
+    """多组的事后两两比较：正态用 Tukey HSD，非正态用 Mann-Whitney + Bonferroni。"""
+    if len(groups) < 3:
+        return []
+    data = [vals for _, vals in groups]
+    out: list[dict] = []
+    if normal:
+        try:
+            res = sps.tukey_hsd(*data)
+            for i in range(len(data)):
+                for j in range(i + 1, len(data)):
+                    p = float(res.pvalue[i, j])
+                    out.append({"pair": f"{names[i]} vs {names[j]}", "p": p, "p_adj": p,
+                                "method": "Tukey HSD", "significant": p < 0.05})
+            return out
+        except Exception:  # 旧版 scipy 没有 tukey_hsd
+            pass
+    m = len(data) * (len(data) - 1) // 2
+    for i in range(len(data)):
+        for j in range(i + 1, len(data)):
+            try:
+                p = float(sps.mannwhitneyu(data[i], data[j], alternative="two-sided").pvalue)
+            except Exception:
+                p = float("nan")
+            p_adj = min(p * m, 1.0) if np.isfinite(p) else p
+            out.append({"pair": f"{names[i]} vs {names[j]}", "p": p, "p_adj": p_adj,
+                        "method": f"Mann-Whitney（Bonferroni×{m}）",
+                        "significant": bool(np.isfinite(p_adj) and p_adj < 0.05)})
+    return out
+
+
 def group_test(ds: Dataset, col: str, by: str) -> dict:
     """组间差异检验：两组用 t / Mann-Whitney，多组用 ANOVA / Kruskal。
 
@@ -202,6 +251,8 @@ def group_test(ds: Dataset, col: str, by: str) -> dict:
         "significant": bool(p < 0.05),
         "normal_assumption": normal,
         "groups": {name: round(float(np.mean(g)), 4) for name, g in groups},
+        "effect": _effect_size(groups),
+        "posthoc": _posthoc(groups, names, normal),
         "conclusion": (
             f"p={p:.4g} < 0.05，可以认为 {' vs '.join(names) if len(names)==2 else ' 各组'} 在「{col}」上存在显著差异"
             if p < 0.05

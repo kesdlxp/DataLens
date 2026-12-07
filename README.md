@@ -36,7 +36,7 @@ python3 tests/smoke_real.py    # 用 data/samples 的两份真实数据走一遍
 python3 tests/smoke_dialogs.py # 驱动真实的文件/目录选择框：选中、确定、取消、空目录
 python3 tests/smoke_tvm.py     # 货币时间价值内核，逐条用课件口径手算值断言
 python3 tests/smoke_tvm_ui.py  # 页签⑤四个子面板的界面自检
-python3 tests/audit_features.py # 按作业七条要求逐项体检（38 项）
+python3 tests/audit_features.py # 按作业七条要求逐项体检（41 项）
 python3 -m pyflakes app        # 静态检查：未使用的导入/变量（pip install pyflakes）
 ```
 
@@ -60,15 +60,16 @@ Windows 得到 `dist/DataLens/DataLens.exe`，macOS 得到 `dist/DataLens/DataLe
 
 | 要求 | 位置 | 说明 |
 |---|---|---|
-| 1 加载数据 | `app/core/io.py` | 多编码嗅探（UTF-8 / GBK）、列类型自动推断、缺失值统计、数据字典；**目录级多文件合并**（文件名进分组列）；自动识别标识列（客户id）与疑似泄漏列（贝叶斯后验概率）并排除出模型池；混用日期格式安全解析 |
+| 1 加载数据 | `app/core/io.py` | 多编码嗅探（UTF-8 / GBK）、列类型自动推断、缺失值统计、数据字典；**原始数据预览**（前 200 行，只读）；**目录级多文件合并**（文件名进分组列）；自动识别标识列（客户id）与疑似泄漏列（贝叶斯后验概率）并排除出模型池；混用日期格式安全解析 |
 | 2 变化 / 范围 / 异常 | 页签② `app/core/stats.py` | 滑动均值带、百分位剖面、箱线 / 小提琴；3σ、IQR、MAD、IsolationForest 四种判据可切换并联动高亮 |
-| 3 对比分析 | 页签③ | 分组对比（含 t / Mann-Whitney / ANOVA / Kruskal 检验）、多列归一化对比、时间段环比 / 同比 |
+| 3 对比分析 | 页签③ | 分组对比（含 t / Mann-Whitney / ANOVA / Kruskal 检验 + **Cohen's d / η² 效应量 + Tukey / Bonferroni 事后两两比较**）、多列归一化对比、时间段环比 / 同比 |
 | 4 回归与关系方程 | 页签④ `app/core/models.py` | 连续因变量：7 个模型族 × 任意自变量组合 + 二元/多元 + 逐步回归，输出 R² / 调整R² / 交叉验证R² / RMSE / AIC / BIC 与残差诊断（Q-Q、DW、Breusch-Pagan、VIF）。二分类因变量自动切 Logistic（Newton-Raphson），输出伪R²、AUC、KS、混淆矩阵、优势比森林图。类别自变量自动独热编码。**自动剔除与因变量近乎等价的"重复标签/派生列"**，避免 AUC=1 的假完美结果 |
-| 5 界面 | `app/ui/` | 三栏布局 + 顶部工具栏，浅 / 深色主题，图表可导出 PNG |
+| 5 界面 | `app/ui/` | 三栏布局 + 顶部工具栏，浅 / 深色主题；每个图自带缩放 / 平移 / 复位 / 单图保存；一键导出全部 PNG 或 **HTML 分析报告**（含表格与内嵌图） |
 | 6 AI 分工 | `docs/AI分工与实现过程.md` | PPT 直接可用的内容 |
 | 课程知识落地 | 页签⑤ `app/core/tvm.py` | 货币时间价值：单利/复利/连续复利与频数收敛、有效年利率两种换算口径、活期 360 天口径计息、四种还款方式计划表（含提前还款与 LPR 重定价）、债券现值/终值/转让值、NPV/IRR/XNPV/XIRR（含多根与符号法则提示）、简单与对数收益率、麦考利久期/修正久期/凸度。详见 `docs/货币时间价值-知识点落地对照.md` |
 | 附加 | `app/core/derive.py` | 时序派生列：收益率、对数收益、一阶差分、滞后 1/5/20 期、20 期均线与波动率，支持按实体分组避免滞后跨行串行 |
 | 工程约定 | `docs/代码结构与质量约定.md` | 分层职责、数据契约、编码/命名/自检约定，以及本次代码整理做了哪些合并与去重 |
+| 竞品对标 | `docs/竞品对比与改进清单.md` | 与 jamovi / JASP / SPSS / Orange 的能力矩阵、本轮补齐的功能、性能前后对比与下一轮优先级 |
 
 ## 目录
 
@@ -77,7 +78,7 @@ app/core/    io 数据接入 · stats 描述与对比 · models 回归与Logisti
 app/ui/      widgets 通用控件 · tabs 四个分析页 · tvm_tab 时间价值页 · shell 主窗口
 tests/       _support 测试公共设置 · smoke_core · smoke_ui · smoke_real · smoke_dialogs · smoke_tvm · smoke_tvm_ui · audit_features
 data/        demo_sales.csv 演示数据 · samples/ 两份真实数据样本
-docs/        AI分工与实现过程 · 货币时间价值-知识点落地对照 · 代码结构与质量约定 · 推送到GitHub
+docs/        AI分工与实现过程 · 货币时间价值-知识点落地对照 · 代码结构与质量约定 · 竞品对比与改进清单 · 推送到GitHub
 启动DataLens.bat   Windows 一键启动入口（转交给 launch.ps1）
 launch.ps1         启动器逻辑：找 Python、查依赖、处理数据路径
 ```

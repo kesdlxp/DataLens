@@ -6,6 +6,7 @@ import pandas as pd
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QComboBox,
     QDoubleSpinBox,
@@ -32,18 +33,20 @@ from ..core.io import KIND_BOOLEAN, KIND_CATEGORY, KIND_DATETIME, KIND_NUMERIC
 from .widgets import Card, ColumnCombo, HLabel, MultiColumnList, PlotArea, section
 
 
-def _cell_text(value) -> str:
-    """表格单元格的显示文本：浮点用有效数字，缺失统一显示为「—」。"""
+def _cell_text(value, raw: bool = False) -> str:
+    """表格单元格的显示文本：raw=True 时保留更多有效数字（原始数据预览用）。"""
     if value is None:
         return "—"
     if isinstance(value, (float, np.floating)):
-        return f"{value:,.4g}" if np.isfinite(value) else "—"
+        if not np.isfinite(value):
+            return "—"
+        return f"{value:.6g}" if raw else f"{value:,.4g}"
     if isinstance(value, pd.Timestamp):
         return value.strftime("%Y-%m-%d")
     return str(value)
 
 
-def fill_table(table: QTableWidget, df: pd.DataFrame | None):
+def fill_table(table: QTableWidget, df: pd.DataFrame | None, raw: bool = False):
     """把 DataFrame 填进表格：数值右对齐、列宽封顶 240px，空表则清空。"""
     table.clearContents()
     if df is None or df.empty:
@@ -60,7 +63,7 @@ def fill_table(table: QTableWidget, df: pd.DataFrame | None):
     values = df.to_numpy()
     for i in range(len(df)):
         for j, v in enumerate(values[i]):
-            txt = _cell_text(v)
+            txt = _cell_text(v, raw)
             item = QTableWidgetItem(txt)
             item.setToolTip(txt)
             if j == 0 or isinstance(v, (int, float, np.integer, np.floating)):
@@ -101,10 +104,27 @@ class OverviewTab(BaseTab):
         self.info_label = HLabel("尚未加载数据。点击左上角「打开数据」选择 CSV / Excel 文件。")
         lay.addWidget(self.info_label)
 
+        self.tabs = QTabWidget()
         self.table = QTableWidget()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().hide()
-        lay.addWidget(self.table, 1)
+        dict_page = QWidget()
+        dl = QVBoxLayout(dict_page)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.addWidget(self.table)
+        self.tabs.addTab(dict_page, "数据字典")
+
+        self.preview_table = QTableWidget()
+        self.preview_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.preview_table.verticalHeader().hide()
+        prev_page = QWidget()
+        pv = QVBoxLayout(prev_page)
+        pv.setContentsMargins(0, 0, 0, 0)
+        self.preview_hint = HLabel("加载数据后显示前 200 行原始记录")
+        pv.addWidget(self.preview_hint)
+        pv.addWidget(self.preview_table, 1)
+        self.tabs.addTab(prev_page, "数据预览")
+        lay.addWidget(self.tabs, 1)
 
         frow = QHBoxLayout()
         self.preview_btn = QPushButton("生成分布总览图")
@@ -123,6 +143,13 @@ class OverviewTab(BaseTab):
             + ("<br><span style='color:#b45309'>⚠ " + "；".join(self.ds.warnings) + "</span>" if self.ds.warnings else "")
         )
         fill_table(self.table, self.ds.summary_frame())
+        head = self.ds.df.head(200)
+        fill_table(self.preview_table, head, raw=True)
+        self.preview_hint.setText(
+            f"显示前 {len(head):,} 行 / 共 {len(self.ds.df):,} 行、{self.ds.df.shape[1]} 列；"
+            "只读预览，完整数据请用导出或外部工具查看。"
+        )
+        self.tabs.setCurrentIndex(0)
         self.preview_plot.clear()
         self.note("数据字典由列类型自动推断得到，未假设任何列名。时间列用于趋势与时间段对比，类别列用于分组对比。")
 
@@ -220,26 +247,31 @@ class ObserverTab(BaseTab):
         if self.ds is None or not self.col.currentText():
             return
         col = self.col.currentText()
-        s = pd.to_numeric(self.ds.df[col], errors="coerce")
-        res = st.detect_outliers(self.ds, col, self.method.currentText(), self.sens.value() / 100)
-        desc = st.describe(self.ds, col)
-        fill_table(self.stat_table, pd.DataFrame(list(desc.items()), columns=["指标", "数值"]))
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.processEvents()
+        try:
+            s = pd.to_numeric(self.ds.df[col], errors="coerce")
+            res = st.detect_outliers(self.ds, col, self.method.currentText(), self.sens.value() / 100)
+            desc = st.describe(self.ds, col)
+            fill_table(self.stat_table, pd.DataFrame(list(desc.items()), columns=["指标", "数值"]))
 
-        xname = self.xcol.currentText()
-        is_time = bool(xname) and self.ds.info(xname).kind == KIND_DATETIME
-        x = self.ds.df[xname] if xname else pd.Series(np.arange(len(s)))
-        band = st.rolling(self.ds, col, self.win_spin.value(), x=x)
-        self.trend_plot.show_figure(plt_.plot_trend(band["x"], band, col, is_time, res.mask, "变化情况"))
-        self.dist_plot.show_figure(plt_.plot_distribution(s, col, res.bounds, desc))
-        tbl = st.outlier_table(self.ds, col, res)
-        fill_table(self.out_table, tbl)
-        self.explain.emit(
-            f"<b>{col}</b> 用「{self.method.currentText()}」判出 <b>{res.count}</b> 个异常点（占 {res.ratio:.1%}），"
-            f"判据区间 [{res.bounds[0]:.4g}, {res.bounds[1]:.4g}]。{res.detail}<br>"
-            f"极差 {desc.get('极差', float('nan')):.4g}，中间 50% 落在 IQR [{desc.get('Q1', 0):.4g}, {desc.get('Q3', 0):.4g}]，"
-            f"偏度 {desc.get('偏度', 0):.2f}（{'右偏' if desc.get('偏度', 0) > 0.5 else '左偏' if desc.get('偏度', 0) < -0.5 else '近似对称'}）。"
-            + "<br>提示：明显偏态时优先用 IQR/MAD，3σ 会误判。"
-        )
+            xname = self.xcol.currentText()
+            is_time = bool(xname) and self.ds.info(xname).kind == KIND_DATETIME
+            x = self.ds.df[xname] if xname else pd.Series(np.arange(len(s)))
+            band = st.rolling(self.ds, col, self.win_spin.value(), x=x)
+            self.trend_plot.show_figure(plt_.plot_trend(band["x"], band, col, is_time, res.mask, "变化情况"))
+            self.dist_plot.show_figure(plt_.plot_distribution(s, col, res.bounds, desc))
+            tbl = st.outlier_table(self.ds, col, res)
+            fill_table(self.out_table, tbl)
+            self.explain.emit(
+                f"<b>{col}</b> 用「{self.method.currentText()}」判出 <b>{res.count}</b> 个异常点（占 {res.ratio:.1%}），"
+                f"判据区间 [{res.bounds[0]:.4g}, {res.bounds[1]:.4g}]。{res.detail}<br>"
+                f"极差 {desc.get('极差', float('nan')):.4g}，中间 50% 落在 IQR [{desc.get('Q1', 0):.4g}, {desc.get('Q3', 0):.4g}]，"
+                f"偏度 {desc.get('偏度', 0):.2f}（{'右偏' if desc.get('偏度', 0) > 0.5 else '左偏' if desc.get('偏度', 0) < -0.5 else '近似对称'}）。"
+                + "<br>提示：明显偏态时优先用 IQR/MAD，3σ 会误判。"
+            )
+        finally:
+            QApplication.restoreOverrideCursor()
 
 
 # ================= 3. 对比分析 =================
@@ -391,10 +423,24 @@ class ComparatorTab(BaseTab):
             if t.get("method") == "—":
                 self.test_lbl.setText(f"<b>{t.get('reason','')}</b>")
             else:
+                eff = t.get("effect") or {}
+                eff_val = float(eff.get("value", float("nan")))
+                eff_txt = f"　{eff['label']}={eff_val:.3f}" if eff and np.isfinite(eff_val) else ""
+                ph = t.get("posthoc") or []
+                if ph:
+                    sig = [x for x in ph if x["significant"]]
+                    if sig:
+                        detail = "；".join(f"{x['pair']}（p校正={x['p_adj']:.3g}）" for x in sig[:4])
+                        ph_txt = f"<br>事后两两比较（{ph[0]['method']}）显著：{detail}"
+                    else:
+                        ph_txt = f"<br>事后两两比较（{ph[0]['method']}）：两两之间均无显著差异"
+                else:
+                    ph_txt = ""
                 self.test_lbl.setText(
                     f"<b>{t['method']}</b>　统计量={t['statistic']:.3f}，<b>p={t['p_value']:.4g}</b>"
-                    f"{'　→ 差异显著' if t['significant'] else '　→ 差异不显著'}<br>"
+                    f"{'　→ 差异显著' if t['significant'] else '　→ 差异不显著'}{eff_txt}<br>"
                     f"（正态假设{'满足' if t['normal_assumption'] else '不满足，已改用非参数检验'}）<br>{t['conclusion']}"
+                    + ph_txt
                 )
         elif m == "columns":
             cols = self.colsel.selected()
@@ -572,35 +618,41 @@ class ModelerTab(BaseTab):
             self.explain.emit("请指定一个因变量，并至少勾选一个自变量。")
             return
         keep, clones = mdl.drop_target_clones(self.ds, y, xs)
-        cr = mdl.correlations_for(self.ds, y, keep)
-        fill_table(self.corr_table, cr)
+        self.explain.emit("正在搜索候选方程…（变量多时约需几秒）")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.processEvents()
+        try:
+            cr = mdl.correlations_for(self.ds, y, keep)
+            fill_table(self.corr_table, cr)
 
-        results = mdl.search_equations(self.ds, y, xs, min_r2=self.minr2.value(), top=self.top.value())
-        self.results = results
-        rows = []
-        for m in results:
-            row = {"关系方程": m.equation, "模型族": m.name}
-            row.update(dict(m.headline_metrics()))
-            rows.append(row)
-        fill_table(self.eq_table, pd.DataFrame(rows))
-        if results:
-            self.eq_table.setCurrentCell(0, 0)
+            results = mdl.search_equations(self.ds, y, xs, min_r2=self.minr2.value(), top=self.top.value())
+            self.results = results
+            rows = []
+            for m in results:
+                row = {"关系方程": m.equation, "模型族": m.name}
+                row.update(dict(m.headline_metrics()))
+                rows.append(row)
+            fill_table(self.eq_table, pd.DataFrame(rows))
+            if results:
+                self.eq_table.setCurrentCell(0, 0)
 
-        steps = mdl.forward_selection(self.ds, y, keep, max_vars=min(5, len(keep)))
-        if steps:
-            st_tbl = pd.DataFrame(
-                {
-                    "步": i + 1,
-                    "变量集": ", ".join(s["vars"]),
-                    "R²": s["r2"],
-                    "调整R²": s["adj_r2"],
-                    "BIC": s["bic"],
-                }
-                for i, s in enumerate(steps)
-            )
-            fill_table(self.step_table, st_tbl)
-        else:
-            fill_table(self.step_table, pd.DataFrame())
+            steps = mdl.forward_selection(self.ds, y, keep, max_vars=min(5, len(keep)))
+            if steps:
+                st_tbl = pd.DataFrame(
+                    {
+                        "步": i + 1,
+                        "变量集": ", ".join(s["vars"]),
+                        "R²": s["r2"],
+                        "调整R²": s["adj_r2"],
+                        "BIC": s["bic"],
+                    }
+                    for i, s in enumerate(steps)
+                )
+                fill_table(self.step_table, st_tbl)
+            else:
+                fill_table(self.step_table, pd.DataFrame())
+        finally:
+            QApplication.restoreOverrideCursor()
 
         best = results[0] if results else None
         is_logit = bool(best and best.kind == "logit")
@@ -610,8 +662,8 @@ class ModelerTab(BaseTab):
             metric_txt = f"<br>最优：<b>{best.equation}</b>（{pairs}）"
         self.explain.emit(
             f"因变量 <b>{y}</b> 判定为{'<b>二分类</b>，改用 Logistic 回归（极大似然 + Newton-Raphson）' if is_logit else '连续变量，使用最小二乘'}。<br>"
-            f"自变量 {len(xs)} 个，测试了 {len(keep) * (len(mdl.SINGLE_FAMILIES) if not is_logit else 1)} 个单变量模型与 "
-            f"{len(keep)*(len(keep)-1)//2} 个二元模型，输出 {len(results)} 个候选方程。"
+            f"自变量 {len(xs)} 个：单变量按模型族枚举，二元组合在与因变量关联最强的 "
+            f"{min(len(keep), mdl.MAX_PAIR_VARS)} 个变量内搜索（避免组合爆炸），输出 {len(results)} 个候选方程。"
             + metric_txt
             + (
                 "<br><span style='color:#b45309'>⚠ 已自动剔除与因变量几乎等价的列（重复标签/派生列，进模型会得到假完美结果）："
