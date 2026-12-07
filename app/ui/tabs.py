@@ -642,7 +642,7 @@ class ModelerTab(BaseTab):
         prow.addWidget(b2)
         prow.addStretch(1)
         pool.addLayout(prow)
-        pool.add(HLabel("类别列会自动做独热编码进入方程，系数读作「相对参照组的差异」。"))
+        pool.add(HLabel("类别列会自动做独热编码进入方程，系数读作「相对参照组的差异」。点击整行即可勾选/取消；后台搜索期间变量池会暂时锁定。"))
 
         # 第二栏：方程清单 + 相关性 / 逐步选择
         mid = QSplitter(Qt.Vertical)

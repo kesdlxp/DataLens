@@ -109,6 +109,7 @@ def main() -> int:
     check("5 界面", "操作历史", _history_check)
     check("5 界面", "历史筛选与 Markdown", _history_filter_check)
     check("5 界面", "生图进度条", _busy_check)
+    check("5 界面", "变量池整行勾选", _row_click_check)
     check("5 界面", "深色主题切换", lambda: _theme_check())
 
     # ---------- 要求 7：独立软件 ----------
@@ -672,6 +673,30 @@ def _busy_check():
     if not win.busy_bar.isHidden():
         raise AssertionError("生图结束后进度条没有收起")
     return f"显示「{seen[-1]}」后自动收起"
+
+
+def _row_click_check():
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.resize(1400, 860)
+    win.load_path(CREDIT)
+    win.tabs.setCurrentIndex(3)
+    win.show()
+    app.processEvents()
+    items = win.modeler.vars._list.checkboxes()
+    check = items[0]
+    check.setChecked(False)
+    QTest.mouseClick(check, Qt.LeftButton, pos=check.rect().center())
+    app.processEvents()
+    if not check.isChecked():
+        raise AssertionError("点击整行空白处没有勾选变量")
+    return "点击整行任意位置即可勾选/取消"
 
 
 def _theme_check():

@@ -6,14 +6,15 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMenu,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -87,44 +88,66 @@ class MultiColumnList(QWidget):
         self._list.set_checked(names)
 
 
+class RowCheckBox(QCheckBox):
+    """整行可点的复选框：默认 QCheckBox 只有小方框和文字区域响应，右侧空白点击无效。"""
+
+    def hitButton(self, pos) -> bool:
+        return self.rect().contains(pos)
+
+
 class ColumnList(QWidget):
-    """带复选框的列清单，是 MultiColumnList 的列表部分。"""
+    """带复选框的列清单。
+
+    用真正的 QCheckBox 而不是 QListWidget 的勾选项：QListWidget 只有点中小方框
+    才切换状态，点文字没反应，用户会以为"点不了"；QCheckBox 点整行标签都能勾选。
+    """
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.items_widget = QListWidget()
-        self.items_widget.setSelectionMode(QListWidget.NoSelection)
+        self._checks: list[QCheckBox] = []
+        self._area = QScrollArea()
+        self._area.setWidgetResizable(True)
+        self._area.setFrameShape(QFrame.NoFrame)
+        host = QWidget()
+        self._box = QVBoxLayout(host)
+        self._box.setContentsMargins(2, 2, 2, 2)
+        self._box.setSpacing(6)
+        self._box.addStretch(1)
+        self._area.setWidget(host)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.items_widget)
+        lay.addWidget(self._area)
 
     def clear(self):
-        self.items_widget.clear()
+        for check in self._checks:
+            self._box.removeWidget(check)
+            check.deleteLater()
+        self._checks = []
 
     def add_item(self, text: str, checked: bool = False):
-        it = QListWidgetItem(text)
-        it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-        it.setCheckState(Qt.Checked if checked else Qt.Unchecked)
-        self.items_widget.addItem(it)
+        check = RowCheckBox(text)
+        check.setChecked(checked)
+        check.setToolTip(text)
+        check.setCursor(Qt.PointingHandCursor)
+        self._checks.append(check)
+        # 末尾有一个 stretch，插在它前面，避免复选行被拉高
+        self._box.insertWidget(self._box.count() - 1, check)
 
     def selected(self) -> list[str]:
-        return [self._item_text(i) for i in range(self.items_widget.count()) if self._is_checked(i)]
+        return [check.text() for check in self._checks if check.isChecked()]
 
     def set_all(self, on: bool):
-        for i in range(self.items_widget.count()):
-            self.items_widget.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
+        for check in self._checks:
+            check.setChecked(on)
 
     def set_checked(self, names: list[str]):
         wanted = set(names)
-        for i in range(self.items_widget.count()):
-            it = self.items_widget.item(i)
-            it.setCheckState(Qt.Checked if it.text() in wanted else Qt.Unchecked)
+        for check in self._checks:
+            check.setChecked(check.text() in wanted)
 
-    def _is_checked(self, i: int) -> bool:
-        return self.items_widget.item(i).checkState() == Qt.Checked
-
-    def _item_text(self, i: int) -> str:
-        return self.items_widget.item(i).text()
+    def checkboxes(self) -> list[QCheckBox]:
+        """给自检脚本用：暴露当前复选框，便于模拟点击。"""
+        return list(self._checks)
 
 
 class PlotArea(QWidget):

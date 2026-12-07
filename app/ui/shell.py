@@ -68,6 +68,8 @@ QGroupBox#Card::title { subcontrol-origin: margin; left: 12px; color: #374151; f
 QTableWidget { background: white; border: 1px solid #e6e8eb; border-radius: 8px; gridline-color: #f1f3f5; }
 QHeaderView::section { background: #f3f4f6; border: none; border-bottom: 1px solid #e6e8eb; padding: 6px 8px; color: #4b5563; font-weight: 600; }
 QListWidget { background: white; border: 1px solid #e6e8eb; border-radius: 8px; padding: 4px; }
+QListWidget:disabled, QListWidget::item:disabled { color: #9ca3af; }
+QCheckBox:disabled { color: #9ca3af; }
 QLabel[role="muted"] { color: #6b7280; }
 QLabel[role="hint"] { color: #9ca3af; }
 QFrame[role="line"] { color: #e6e8eb; }
@@ -87,6 +89,8 @@ QGroupBox#Card { background: #1d2026; border-color: #2a2e36; }
 QGroupBox#Card::title { color: #e5e7eb; }
 QHeaderView::section { background: #23272e; border-color: #2a2e36; }
 QTableWidget { gridline-color: #2a2e36; }
+QListWidget:disabled, QListWidget::item:disabled { color: #6b7280; }
+QCheckBox:disabled { color: #6b7280; }
 QTabBar::tab { color: #9ca3af; }
 QTabBar::tab:selected { color: #60a5fa; border-bottom: 2px solid #60a5fa; }
 QLabel[role="muted"], QToolBar QLabel { color: #9ca3af; }
