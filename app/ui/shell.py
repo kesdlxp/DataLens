@@ -27,12 +27,15 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTextBrowser,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from ..core import io as dsio
+from ..core import project as prj
 from .clean_dialog import CleanDialog
+from .filter_dialog import FilterDialog
 from .tabs import ComparatorTab, ModelerTab, ObserverTab, OverviewTab
 from .tvm_tab import TvmTab
 
@@ -46,6 +49,8 @@ QPushButton:hover { background: #f1f5f9; border-color: #94a3b8; }
 QPushButton:pressed { background: #e2e8f0; }
 QPushButton#Primary { background: #2563eb; color: white; border: none; font-weight: 600; }
 QPushButton#Primary:hover { background: #1d4ed8; }
+QToolButton { background: #ffffff; border: 1px solid #d6d9de; border-radius: 7px; padding: 6px 10px; }
+QToolButton:hover { background: #f1f5f9; border-color: #94a3b8; }
 QComboBox, QSpinBox, QDoubleSpinBox { background: white; border: 1px solid #d6d9de; border-radius: 6px; padding: 4px 8px; }
 QTabWidget::pane { border: none; background: transparent; }
 QTabBar::tab { background: transparent; padding: 9px 18px; border-bottom: 2px solid transparent; color: #6b7280; }
@@ -68,7 +73,7 @@ DARK = """
 * { color: #e5e7eb; }
 QMainWindow, QWidget { background: #16181d; }
 QToolBar { background: #1d2026; border-bottom: 1px solid #2a2e36; }
-QPushButton, QComboBox, QSpinBox, QDoubleSpinBox, QTableWidget, QListWidget {
+QPushButton, QToolButton, QComboBox, QSpinBox, QDoubleSpinBox, QTableWidget, QListWidget {
   background: #1d2026; border-color: #343941; }
 QGroupBox#Card { background: #1d2026; border-color: #2a2e36; }
 QGroupBox#Card::title { color: #e5e7eb; }
@@ -96,27 +101,26 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         self.addToolBar(tb)
         tb.addWidget(QLabel("  DataLens "))
-        for text, slot, tip in [
-            ("打开数据…", self.open_file, "单个 CSV / Excel / JSON 文件"),
-            ("打开文件夹…", self.open_folder, "同结构的多个文件，如按股票分文件的日线数据"),
-            ("载入演示数据", self.load_demo, ""),
-            ("数据清洗…", self.clean_data, "缺失值填补 / 按缺失率删列 / 删含缺失的行"),
-            ("时序派生列…", self.derive_columns, "生成收益率 / 差分 / 滞后项"),
-        ]:
-            act = QAction(text, self)
-            act.triggered.connect(slot)
-            if tip:
-                act.setToolTip(tip)
-            tb.addAction(act)
-        tb.addSeparator()
-        for text, slot in [
-            ("导出图表", self.export_charts),
-            ("导出报告…", self.export_report),
-            ("深色/浅色", self.toggle_theme),
-        ]:
-            act = QAction(text, self)
-            act.triggered.connect(slot)
-            tb.addAction(act)
+        self._add_tool_menu(tb, "文件", [
+            ("打开数据…", self.open_file),
+            ("打开文件夹…", self.open_folder),
+            ("打开项目…", self.open_project),
+            ("保存项目…", self.save_project),
+            ("载入演示数据", self.load_demo),
+        ])
+        self._add_tool_menu(tb, "数据处理", [
+            ("数据清洗…", self.clean_data),
+            ("按条件筛选行…", self.filter_rows),
+            ("时序派生列…", self.derive_columns),
+        ])
+        self._add_tool_menu(tb, "导出", [
+            ("导出图表（PNG）", self.export_charts),
+            ("导出报告（HTML）…", self.export_report),
+            ("导出报告（PDF）…", self.export_pdf),
+        ])
+        theme = QAction("深色/浅色", self)
+        theme.triggered.connect(lambda: self.toggle_theme())
+        tb.addAction(theme)
         tb.addWidget(QLabel("      "))
         self.path_label = QLabel("未加载数据")
         self.path_label.setProperty("role", "muted")
@@ -137,6 +141,7 @@ class MainWindow(QMainWindow):
         ]:
             w.explain.connect(self.set_explain)
             self.tabs.addTab(w, name)
+        self.overview.changed.connect(self._on_data_edited)
 
         container = QWidget()
         lay = QVBoxLayout(container)
@@ -318,6 +323,172 @@ class MainWindow(QMainWindow):
             return
         combo.setCurrentText(str(name))
         self.statusBar().showMessage(f"已把「{name}」填入当前页")
+
+    # ---------- 项目与筛选 ----------
+    def _add_tool_menu(self, tb, title: str, actions):
+        btn = QToolButton()
+        btn.setText(title)
+        btn.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(btn)
+        for text, slot in actions:
+            act = menu.addAction(text)
+            # triggered 会带一个 bool 参数，这里显式丢掉，避免被当成 path 传进方法
+            act.triggered.connect(lambda checked=False, s=slot: s())
+        btn.setMenu(menu)
+        tb.addWidget(btn)
+
+    def filter_rows(self):
+        if self.ds is None:
+            self.statusBar().showMessage("请先加载数据")
+            return
+        dlg = FilterDialog(self.ds, self)
+        if dlg.exec() == QDialog.Accepted and dlg.result_ds is not None:
+            notes = "；".join(dlg.result_ds.warnings[-2:])
+            self._apply_dataset(dlg.result_ds, f"筛选完成：{notes}", keep_tab=True)
+
+    def save_project(self, path: str | None = None):
+        if self.ds is None:
+            self.statusBar().showMessage("请先加载数据")
+            return
+        if path is None:
+            start = os.path.join(self._chart_export_dir(), "DataLens项目.datalens.json")
+            dlg = QFileDialog(self, "保存项目", start, "DataLens 项目 (*.datalens.json *.json)")
+            dlg.setAcceptMode(QFileDialog.AcceptSave)
+            dlg.setOption(QFileDialog.DontUseNativeDialog, True)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            files = dlg.selectedFiles()
+            if not files:
+                return
+            path = files[0]
+        if not path.lower().endswith(".json"):
+            path += ".datalens.json"
+        try:
+            prj.save_project(path, self.ds, self._project_state())
+        except Exception as e:
+            self.statusBar().showMessage(f"项目保存失败：{e}")
+            return
+        self.statusBar().showMessage(f"项目已保存：{path}")
+
+    def open_project(self, path: str | None = None):
+        if path is None:
+            dlg = QFileDialog(self, "打开项目", os.getcwd(), "DataLens 项目 (*.datalens.json *.json)")
+            dlg.setFileMode(QFileDialog.ExistingFile)
+            dlg.setOption(QFileDialog.DontUseNativeDialog, True)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            files = dlg.selectedFiles()
+            if not files:
+                return
+            path = files[0]
+        try:
+            ds, state = prj.load_project(path)
+        except Exception as e:
+            self.statusBar().showMessage(f"项目打开失败：{e}")
+            return
+        self._apply_dataset(ds, f"已打开项目：{os.path.basename(path)}")
+        self._restore_state(state)
+
+    def _project_state(self) -> dict:
+        return {
+            "tab": self.tabs.currentIndex(),
+            "observer": {
+                "col": self.observer.col.currentText(),
+                "xcol": self.observer.xcol.currentText(),
+                "method": self.observer.method.currentText(),
+                "sens": self.observer.sens.value(),
+                "window": self.observer.win_spin.value(),
+            },
+            "comparator": {
+                "mode": self.comparator._mode(),
+                "ycol": self.comparator.ycol.currentText(),
+                "bycol": self.comparator.bycol.currentText(),
+                "kind": self.comparator.kind.currentText(),
+                "cols": self.comparator.colsel.selected(),
+                "norm": self.comparator.norm.currentText(),
+                "xcol2": self.comparator.xcol2.currentText(),
+                "timecol": self.comparator.timecol.currentText(),
+                "freq": self.comparator.freq.currentText(),
+                "periodmode": self.comparator.periodmode.currentText(),
+            },
+            "modeler": {
+                "y": self.modeler.y.currentText(),
+                "xs": self.modeler.vars.selected(),
+                "minr2": self.modeler.minr2.value(),
+                "top": self.modeler.top.value(),
+            },
+            "tvm": {"sub": self.tvm.sub.currentIndex()},
+        }
+
+    @staticmethod
+    def _set_combo(combo, text):
+        if not text:
+            return
+        index = combo.findText(str(text))
+        if index >= 0:
+            combo.setCurrentIndex(index)
+
+    def _restore_state(self, state: dict):
+        if not state:
+            return
+        obs = state.get("observer") or {}
+        self._set_combo(self.observer.col, obs.get("col"))
+        self._set_combo(self.observer.xcol, obs.get("xcol"))
+        self._set_combo(self.observer.method, obs.get("method"))
+        if obs.get("sens") is not None:
+            self.observer.sens.setValue(int(obs["sens"]))
+        if obs.get("window") is not None:
+            self.observer.win_spin.setValue(int(obs["window"]))
+        if obs.get("col"):
+            try:
+                self.observer.refresh()
+            except Exception:
+                pass
+
+        comp = state.get("comparator") or {}
+        for attr, key in (
+            ("ycol", "ycol"), ("bycol", "bycol"), ("kind", "kind"), ("norm", "norm"),
+            ("xcol2", "xcol2"), ("timecol", "timecol"), ("freq", "freq"), ("periodmode", "periodmode"),
+        ):
+            self._set_combo(getattr(self.comparator, attr), comp.get(key))
+        mode = comp.get("mode")
+        if mode:
+            for btn in self.comparator.mode_group.buttons():
+                if btn.property("mode") == mode:
+                    btn.setChecked(True)
+                    break
+        cols = comp.get("cols") or []
+        if cols:
+            self.comparator.colsel.set_checked(cols)
+        try:
+            self.comparator._switch()
+        except Exception:
+            pass
+
+        mod = state.get("modeler") or {}
+        self._set_combo(self.modeler.y, mod.get("y"))
+        xs = mod.get("xs") or []
+        if xs:
+            self.modeler.vars.set_checked(xs)
+        if mod.get("minr2") is not None:
+            self.modeler.minr2.setValue(float(mod["minr2"]))
+        if mod.get("top") is not None:
+            self.modeler.top.setValue(int(mod["top"]))
+
+        tvm = state.get("tvm") or {}
+        if tvm.get("sub") is not None:
+            self.tvm.sub.setCurrentIndex(int(tvm["sub"]))
+        tab = int(state.get("tab", 0))
+        if 0 <= tab < self.tabs.count():
+            self.tabs.setCurrentIndex(tab)
+        self.set_explain("项目已恢复。回归方程需要点「生成关系方程」重新计算。")
+
+    def _on_data_edited(self):
+        if self.ds is None:
+            return
+        self.refresh_var_tree()
+        self.path_label.setText(f"{os.path.basename(self.ds.source.rstrip('/'))} · {self.ds.shape_text}")
+        self.statusBar().showMessage("已修改预览中的单元格；其他页签的结果需要重新生成")
 
     def load_folder_path(self, folder: str, max_files: int = 300):
         self.statusBar().showMessage(f"正在合并 {folder} 下的文件…")
@@ -540,6 +711,49 @@ class MainWindow(QMainWindow):
         data = base64.b64encode(buf.getvalue()).decode("ascii")
         return f"<figure><img src='data:image/png;base64,{data}' alt='图'/></figure>"
 
+    def _report_html(self, inline_images: bool = True) -> str:
+        """生成报告 HTML。inline_images=False 时图表用相对文件名，由 PDF 导出逐张注册资源。"""
+        info = f"<p><b>{self.ds.shape_text}</b>　来源：{htmllib.escape(self.ds.source)}</p>"
+        if self.ds.warnings:
+            info += "<ul>" + "".join(f"<li>{htmllib.escape(w)}</li>" for w in self.ds.warnings) + "</ul>"
+
+        plain_explain = re.sub(r"<[^>]+>", "", self.comparator.test_lbl.text())
+        sections = [
+            ("数据概览", info + self._table_html(self.overview.table)),
+            ("数据预览（前 200 行）", self._table_html(self.overview.preview_table)),
+            ("描述统计与异常值", self._table_html(self.observer.stat_table) + self._table_html(self.observer.out_table)),
+            ("对比分析", f"<p>{htmllib.escape(plain_explain)}</p>" + self._table_html(self.comparator.table)),
+            ("回归方程与参数", self._table_html(self.modeler.eq_table) + self._table_html(self.modeler.param_table)),
+        ]
+        body = "".join(f"<section><h2>{title}</h2>{content}</section>" for title, content in sections)
+
+        figs = []
+        for i, (name, area) in enumerate(self._chart_areas()):
+            fig = area.current_figure() if area else None
+            if fig is None:
+                continue
+            if inline_images:
+                figs.append(self._figure_html(area))
+            else:
+                figs.append(f"<figure><img src='fig_{i:02d}.png' alt='{htmllib.escape(name)}'/></figure>")
+
+        return f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>DataLens 分析报告</title>
+<style>
+body {{ font-family: "Microsoft YaHei", "PingFang SC", sans-serif; margin: 32px; color: #1f2937; }}
+h1 {{ font-size: 22px; }} h2 {{ font-size: 16px; border-left: 4px solid #2563eb; padding-left: 8px; margin-top: 28px; }}
+table {{ border-collapse: collapse; width: 100%; font-size: 12px; margin: 8px 0; }}
+th, td {{ border: 1px solid #e5e7eb; padding: 4px 6px; text-align: right; }}
+th {{ background: #f3f4f6; }} td:first-child, th:first-child {{ text-align: left; }}
+figure {{ margin: 12px 0; }} img {{ max-width: 100%; border: 1px solid #e5e7eb; }}
+.empty {{ color: #9ca3af; }} .meta {{ color: #6b7280; font-size: 12px; }}
+</style></head><body>
+<h1>DataLens 分析报告</h1>
+<p class="meta">生成时间：{datetime.now():%Y-%m-%d %H:%M:%S}　数据：{htmllib.escape(os.path.basename(self.ds.source))}</p>
+{body}
+<section><h2>图表</h2>{"".join(figs) or "<p class='empty'>（暂无图表，先在对应页签生成后再导出）</p>"}</section>
+</body></html>"""
+
     def export_report(self, path: str | None = None):
         """把当前数据字典、各页结果与已生成的图导出为一份 HTML 报告。
 
@@ -563,47 +777,83 @@ class MainWindow(QMainWindow):
         if not path.lower().endswith((".html", ".htm")):
             path += ".html"
 
-        info = f"<p><b>{self.ds.shape_text}</b>　来源：{htmllib.escape(self.ds.source)}</p>"
-        if self.ds.warnings:
-            info += "<ul>" + "".join(f"<li>{htmllib.escape(w)}</li>" for w in self.ds.warnings) + "</ul>"
-
-        plain_explain = re.sub(r"<[^>]+>", "", self.comparator.test_lbl.text())
-        sections = [
-            ("数据概览", info + self._table_html(self.overview.table)),
-            ("数据预览（前 200 行）", self._table_html(self.overview.preview_table)),
-            ("描述统计与异常值", self._table_html(self.observer.stat_table) + self._table_html(self.observer.out_table)),
-            ("对比分析", f"<p>{htmllib.escape(plain_explain)}</p>" + self._table_html(self.comparator.table)),
-            ("回归方程与参数", self._table_html(self.modeler.eq_table) + self._table_html(self.modeler.param_table)),
-        ]
-        body = "".join(f"<section><h2>{title}</h2>{content}</section>" for title, content in sections)
-        figs = "".join(self._figure_html(area) for _, area in self._chart_areas())
-
-        doc = f"""<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>DataLens 分析报告</title>
-<style>
-body {{ font-family: "Microsoft YaHei", "PingFang SC", sans-serif; margin: 32px; color: #1f2937; }}
-h1 {{ font-size: 22px; }} h2 {{ font-size: 16px; border-left: 4px solid #2563eb; padding-left: 8px; margin-top: 28px; }}
-table {{ border-collapse: collapse; width: 100%; font-size: 12px; margin: 8px 0; }}
-th, td {{ border: 1px solid #e5e7eb; padding: 4px 6px; text-align: right; }}
-th {{ background: #f3f4f6; }} td:first-child, th:first-child {{ text-align: left; }}
-figure {{ margin: 12px 0; }} img {{ max-width: 100%; border: 1px solid #e5e7eb; }}
-.empty {{ color: #9ca3af; }} .meta {{ color: #6b7280; font-size: 12px; }}
-</style></head><body>
-<h1>DataLens 分析报告</h1>
-<p class="meta">生成时间：{datetime.now():%Y-%m-%d %H:%M:%S}　数据：{htmllib.escape(os.path.basename(self.ds.source))}</p>
-{body}
-<section><h2>图表</h2>{figs or "<p class='empty'>（暂无图表，先在对应页签生成后再导出）</p>"}</section>
-</body></html>"""
-
         try:
             with open(path, "w", encoding="utf-8") as f:
-                f.write(doc)
+                f.write(self._report_html())
         except OSError as e:
             self.statusBar().showMessage(f"报告保存失败：{e}")
             return
         self.statusBar().showMessage(f"报告已保存：{path}")
 
+    def export_pdf(self, path: str | None = None):
+        """把同一份报告用 Qt 的打印引擎输出为 PDF（图片先落临时目录，避免 data URI 不认）。"""
+        if self.ds is None:
+            self.statusBar().showMessage("请先加载数据")
+            return
+        if path is None:
+            start = os.path.join(self._chart_export_dir(), "DataLens分析报告.pdf")
+            dlg = QFileDialog(self, "保存 PDF 报告", start, "PDF 文件 (*.pdf)")
+            dlg.setAcceptMode(QFileDialog.AcceptSave)
+            dlg.setDefaultSuffix("pdf")
+            dlg.setOption(QFileDialog.DontUseNativeDialog, True)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            files = dlg.selectedFiles()
+            if not files:
+                return
+            path = files[0]
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+
+        try:
+            from PySide6.QtGui import QImage, QPageSize, QTextDocument
+            from PySide6.QtPrintSupport import QPrinter
+        except ImportError as e:
+            self.statusBar().showMessage(f"当前环境缺少 Qt 打印模块，无法导出 PDF：{e}")
+            return
+
+        try:
+            doc = QTextDocument()
+            doc.setHtml(self._report_html(inline_images=False))
+            # 图片以 QTextDocument 资源形式注册，不落临时文件，避免 Windows 上删不掉的句柄
+            for i, (name, area) in enumerate(self._chart_areas()):
+                fig = area.current_figure() if area else None
+                if fig is None:
+                    continue
+                buf = BytesIO()
+                try:
+                    fig.savefig(buf, format="png", dpi=110)
+                except Exception:
+                    continue
+                image = QImage.fromData(buf.getvalue(), "PNG")
+                if not image.isNull():
+                    doc.addResource(QTextDocument.ImageResource, QUrl(f"fig_{i:02d}.png"), image)
+            printer = QPrinter(QPrinter.HighResolution)
+            printer.setOutputFormat(QPrinter.PdfFormat)
+            printer.setOutputFileName(path)
+            try:
+                printer.setPageSize(QPageSize(QPageSize.A4))
+            except Exception:
+                pass
+            doc.print_(printer)
+        except Exception as e:
+            self.statusBar().showMessage(f"PDF 导出失败：{e}")
+            return
+
+        if not os.path.exists(path) or os.path.getsize(path) == 0:
+            self.statusBar().showMessage("PDF 导出失败：文件没有生成")
+            return
+        self.statusBar().showMessage(f"PDF 已保存：{path}")
+
     def toggle_theme(self):
         self._dark = not self._dark
         self.setStyleSheet(STYLE + DARK if self._dark else STYLE)
         # matplotlib 画布不受 Qt 样式表影响，无需重绘（重绘大图会卡 1-2 秒）
+
+    def closeEvent(self, event):
+        # 后台方程搜索可能还在跑；先等它结束，避免 QThread 被销毁时崩溃
+        try:
+            self.modeler.shutdown()
+        except Exception:
+            pass
+        super().closeEvent(event)

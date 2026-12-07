@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QProgressBar,
     QPushButton,
     QRadioButton,
     QSlider,
@@ -74,6 +75,37 @@ def fill_table(table: QTableWidget, df: pd.DataFrame | None, raw: bool = False):
         table.setColumnWidth(j, min(table.columnWidth(j), 240))
 
 
+class SearchWorker(QThread):
+    """在后台线程里跑方程搜索 + 逐步回归，结果通过信号回到界面线程。"""
+
+    done = Signal(object)
+    failed = Signal(str)
+    stage = Signal(str)
+
+    def __init__(self, ds, y_col: str, x_cols: list[str], min_r2: float, top: int, token: int, parent=None):
+        super().__init__(parent)
+        self.ds = ds
+        self.y_col = y_col
+        self.x_cols = list(x_cols)
+        self.min_r2 = min_r2
+        self.top = top
+        self.token = token
+
+    def run(self):
+        try:
+            self.stage.emit("剔除与标签等价的列…")
+            keep, clones = mdl.drop_target_clones(self.ds, self.y_col, self.x_cols)
+            self.stage.emit("搜索候选方程…")
+            results = mdl.search_equations(
+                self.ds, self.y_col, self.x_cols, min_r2=self.min_r2, top=self.top
+            )
+            self.stage.emit("逐步回归…")
+            steps = mdl.forward_selection(self.ds, self.y_col, keep, max_vars=min(5, len(keep)))
+            self.done.emit((self.y_col, self.x_cols, keep, clones, results, steps, self.token))
+        except Exception as e:  # 后台异常必须回到界面，否则用户只看到进度条消失
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
 class BaseTab(QWidget):
     explain = Signal(str)
     changed = Signal()
@@ -115,8 +147,13 @@ class OverviewTab(BaseTab):
         self.tabs.addTab(dict_page, "数据字典")
 
         self.preview_table = QTableWidget()
-        self.preview_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.preview_table.setEditTriggers(
+            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        )
         self.preview_table.verticalHeader().hide()
+        self._filling_preview = False
+        self._preview_index: list = []
+        self.preview_table.itemChanged.connect(self._on_preview_edit)
         prev_page = QWidget()
         pv = QVBoxLayout(prev_page)
         pv.setContentsMargins(0, 0, 0, 0)
@@ -144,14 +181,86 @@ class OverviewTab(BaseTab):
         )
         fill_table(self.table, self.ds.summary_frame())
         head = self.ds.df.head(200)
-        fill_table(self.preview_table, head, raw=True)
+        self._filling_preview = True
+        try:
+            fill_table(self.preview_table, head, raw=True)
+            self._preview_index = list(head.index)
+        finally:
+            self._filling_preview = False
         self.preview_hint.setText(
             f"显示前 {len(head):,} 行 / 共 {len(self.ds.df):,} 行、{self.ds.df.shape[1]} 列；"
-            "只读预览，完整数据请用导出或外部工具查看。"
+            "双击单元格可直接改值（只对前 200 行生效），其余数据请用导出/外部工具处理。"
         )
         self.tabs.setCurrentIndex(0)
         self.preview_plot.clear()
         self.note("数据字典由列类型自动推断得到，未假设任何列名。时间列用于趋势与时间段对比，类别列用于分组对比。")
+
+    def _parse_cell(self, text: str, name: str):
+        """按列类型解析用户在预览表里输入的值；解析不了就抛 ValueError。"""
+        kind = self.ds.info(name).kind
+        raw = text.strip()
+        if raw in ("", "—", "NaN", "nan", "None", "NaT"):
+            if kind == KIND_NUMERIC:
+                return np.nan
+            if kind == KIND_DATETIME:
+                return pd.NaT
+            return pd.NA
+        if kind == KIND_NUMERIC:
+            try:
+                return float(raw)
+            except ValueError as e:
+                raise ValueError("该列是数值列，请输入数字或留空") from e
+        if kind == KIND_DATETIME:
+            value = pd.to_datetime(raw, errors="coerce")
+            if pd.isna(value):
+                raise ValueError("该列是时间列，请输入 2023-01-01 这类日期")
+            return value
+        if kind == KIND_BOOLEAN:
+            low = raw.lower()
+            if low in {"1", "true", "是", "yes", "y", "真"}:
+                return True
+            if low in {"0", "false", "否", "no", "n", "假"}:
+                return False
+            raise ValueError("布尔列请输入 1/0 或 是/否")
+        return raw
+
+    def _on_preview_edit(self, item):
+        """预览表里改一个单元格 → 写回 Dataset，并更新该列的缺失/取值数。"""
+        if self._filling_preview or self.ds is None:
+            return
+        row, col_idx = item.row(), item.column()
+        header = self.preview_table.horizontalHeaderItem(col_idx)
+        if header is None or row >= len(self._preview_index):
+            return
+        name = header.text()
+        if name not in self.ds.df.columns:
+            return
+        index = self._preview_index[row]
+        old = self.ds.df.at[index, name]
+        try:
+            value = self._parse_cell(item.text(), name)
+        except ValueError as e:
+            self._filling_preview = True
+            item.setText(_cell_text(old, raw=True))
+            self._filling_preview = False
+            self.explain.emit(f"<span style='color:#b91c1c'>无法修改：{e}</span>")
+            return
+
+        self.ds.df.at[index, name] = value
+        self.ds.touch()
+        info = self.ds.info(name)
+        s = self.ds.df[name]
+        info.missing = int(s.isna().sum())
+        info.missing_ratio = info.missing / max(len(self.ds.df), 1)
+        info.distinct = int(s.nunique(dropna=True))
+        self._filling_preview = True
+        item.setText(_cell_text(value, raw=True))
+        self._filling_preview = False
+        self.changed.emit()
+        self.explain.emit(
+            f"已修改第 {index + 1} 行「{name}」。只支持改预览里的前 200 行；"
+            "其他页签的图/表需要重新生成才会用到新值。"
+        )
 
     def _preview(self):
         if self.ds is None:
@@ -503,6 +612,13 @@ class ModelerTab(BaseTab):
         self.go = QPushButton("生成关系方程")
         self.go.setObjectName("Primary")
         bar.addStretch(1)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setFixedWidth(150)
+        self.progress.setTextVisible(True)
+        self.progress.setFormat("搜索中…")
+        self.progress.setVisible(False)
+        bar.addWidget(self.progress)
         bar.addWidget(self.go)
         root.addLayout(bar)
 
@@ -572,12 +688,16 @@ class ModelerTab(BaseTab):
         split.setSizes([200, 380, 660])
         root.addWidget(split, 1)
 
-        self.go.clicked.connect(self.refresh)
+        self.go.clicked.connect(self._start_search)
         self.eq_table.currentCellChanged.connect(self._show_model)
         self.results: list[mdl.ModelResult] = []
+        self._worker: SearchWorker | None = None
+        self._search_token = 0
         self.y.currentIndexChanged.connect(self._on_target_changed)
 
     def on_dataset(self):
+        self._search_token += 1
+        self._set_busy(False)
         self._clear_results()
         targets = [c for c in self.ds.numeric_cols] + [c for c in self.ds.binary_cols if c not in self.ds.numeric_cols]
         first = targets[0] if targets else None
@@ -603,12 +723,14 @@ class ModelerTab(BaseTab):
         self.val_plot.clear()
 
     def _on_target_changed(self):
+        self._search_token += 1
         self.vars.load(self.ds, exclude=self.y.currentText())
         self._clear_results()
         if self.ds is not None:
             self.explain.emit("因变量已切换。勾选自变量后点「生成关系方程」。")
 
     def refresh(self):
+        """同步搜索：自检脚本、记事本式调用走这里，保证调用返回时结果已就绪。"""
         if self.ds is None:
             return
         y = self.y.currentText()
@@ -617,42 +739,106 @@ class ModelerTab(BaseTab):
             self._clear_results()
             self.explain.emit("请指定一个因变量，并至少勾选一个自变量。")
             return
-        keep, clones = mdl.drop_target_clones(self.ds, y, xs)
+        self._search_token += 1
         self.explain.emit("正在搜索候选方程…（变量多时约需几秒）")
         QApplication.setOverrideCursor(Qt.WaitCursor)
         QApplication.processEvents()
         try:
-            cr = mdl.correlations_for(self.ds, y, keep)
-            fill_table(self.corr_table, cr)
-
+            keep, clones = mdl.drop_target_clones(self.ds, y, xs)
             results = mdl.search_equations(self.ds, y, xs, min_r2=self.minr2.value(), top=self.top.value())
-            self.results = results
-            rows = []
-            for m in results:
-                row = {"关系方程": m.equation, "模型族": m.name}
-                row.update(dict(m.headline_metrics()))
-                rows.append(row)
-            fill_table(self.eq_table, pd.DataFrame(rows))
-            if results:
-                self.eq_table.setCurrentCell(0, 0)
-
             steps = mdl.forward_selection(self.ds, y, keep, max_vars=min(5, len(keep)))
-            if steps:
-                st_tbl = pd.DataFrame(
-                    {
-                        "步": i + 1,
-                        "变量集": ", ".join(s["vars"]),
-                        "R²": s["r2"],
-                        "调整R²": s["adj_r2"],
-                        "BIC": s["bic"],
-                    }
-                    for i, s in enumerate(steps)
-                )
-                fill_table(self.step_table, st_tbl)
-            else:
-                fill_table(self.step_table, pd.DataFrame())
+            self._render(y, xs, keep, clones, results, steps)
         finally:
             QApplication.restoreOverrideCursor()
+
+    def _start_search(self):
+        """按钮入口：方程搜索放到后台线程，界面不再整段卡住。"""
+        if self.ds is None:
+            return
+        if self._worker is not None and self._worker.isRunning():
+            self.explain.emit("上一个搜索仍在进行，请稍候…")
+            return
+        y = self.y.currentText()
+        xs = self.vars.selected()
+        if not y or not xs:
+            self._clear_results()
+            self.explain.emit("请指定一个因变量，并至少勾选一个自变量。")
+            return
+        self._search_token += 1
+        self._clear_results()
+        self.explain.emit("正在后台搜索候选方程…")
+        self._set_busy(True)
+        worker = SearchWorker(self.ds, y, xs, self.minr2.value(), self.top.value(), self._search_token)
+        worker.stage.connect(self._on_search_stage)
+        worker.done.connect(self._on_search_done)
+        worker.failed.connect(self._on_search_failed)
+        worker.finished.connect(self._on_worker_finished)
+        self._worker = worker
+        worker.start()
+
+    def _set_busy(self, busy: bool):
+        self.progress.setVisible(busy)
+        self.go.setEnabled(not busy)
+        self.y.setEnabled(not busy)
+        self.vars.setEnabled(not busy)
+        self.minr2.setEnabled(not busy)
+        self.top.setEnabled(not busy)
+
+    def _on_search_stage(self, text: str):
+        self.progress.setFormat(text)
+        self.explain.emit(f"⏳ {text}")
+
+    def _on_search_done(self, payload):
+        y, xs, keep, clones, results, steps, token = payload
+        if token != self._search_token:
+            return  # 数据或参数已经变了，丢弃过期结果
+        self._render(y, xs, keep, clones, results, steps)
+
+    def _on_search_failed(self, message: str):
+        self._clear_results()
+        self.explain.emit(f"<span style='color:#b91c1c'>搜索失败：{message}</span>")
+
+    def _on_worker_finished(self):
+        self._set_busy(False)
+        worker = self._worker
+        self._worker = None
+        if worker is not None:
+            worker.deleteLater()
+
+    def shutdown(self):
+        """窗口关闭时等后台线程结束，避免 QThread destroyed while running。"""
+        worker = self._worker
+        if worker is not None and worker.isRunning():
+            worker.wait(10000)
+
+    def _render(self, y, xs, keep, clones, results, steps):
+        cr = mdl.correlations_for(self.ds, y, keep)
+        fill_table(self.corr_table, cr)
+
+        self.results = results
+        rows = []
+        for m in results:
+            row = {"关系方程": m.equation, "模型族": m.name}
+            row.update(dict(m.headline_metrics()))
+            rows.append(row)
+        fill_table(self.eq_table, pd.DataFrame(rows))
+        if results:
+            self.eq_table.setCurrentCell(0, 0)
+
+        if steps:
+            st_tbl = pd.DataFrame(
+                {
+                    "步": i + 1,
+                    "变量集": ", ".join(s["vars"]),
+                    "R²": s["r2"],
+                    "调整R²": s["adj_r2"],
+                    "BIC": s["bic"],
+                }
+                for i, s in enumerate(steps)
+            )
+            fill_table(self.step_table, st_tbl)
+        else:
+            fill_table(self.step_table, pd.DataFrame())
 
         best = results[0] if results else None
         is_logit = bool(best and best.kind == "logit")

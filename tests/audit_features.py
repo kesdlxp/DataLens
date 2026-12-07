@@ -53,6 +53,8 @@ def main() -> int:
     check("1 加载", "数据清洗", lambda: _clean_core(demo))
     check("1 加载", "清洗对话框", lambda: _clean_dialog(demo))
     check("1 加载", "列类型手动覆盖", lambda: _type_override(demo))
+    check("1 加载", "按条件筛选", lambda: _filter_check(demo))
+    check("1 加载", "项目保存/读取", _project_roundtrip)
 
     # ---------- 要求 2：变化 / 范围 / 异常 ----------
     check("2 变化", "时间轴趋势+滑动带", lambda: f"{len(st.rolling(ashare, '涨跌幅(%)', 20))} 行")
@@ -97,6 +99,9 @@ def main() -> int:
     check("5 界面", "主窗口四页", lambda: _ui_check())
     check("5 界面", "导出图表", lambda: _export_check())
     check("5 界面", "导出 HTML 报告", lambda: _report_check())
+    check("5 界面", "导出 PDF", _pdf_check)
+    check("5 界面", "后台线程搜索", _async_search)
+    check("5 界面", "可编辑数据预览", _edit_check)
     check("5 界面", "深色主题切换", lambda: _theme_check())
 
     # ---------- 要求 7：独立软件 ----------
@@ -249,6 +254,62 @@ def _type_override(demo):
     return "数值↔类别、类别→布尔正常；时间→数值被拦截"
 
 
+def _filter_check(demo):
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.filter_dialog import FilterDialog
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    numeric = cl.filter_dataset(demo, [cl.FilterCondition("销售额", ">", "300")])
+    if numeric.df.empty or len(numeric.df) >= len(demo.df):
+        raise AssertionError("数值条件筛选没有生效")
+    combo = cl.filter_dataset(
+        demo,
+        [cl.FilterCondition("渠道", "==", "线上"), cl.FilterCondition("促销", "==", "1")],
+        how="and",
+    )
+    dlg = FilterDialog(demo)
+    dlg.rows[0]["col"].setCurrentText("销售额")
+    dlg.rows[0]["op"].setCurrentText("大于")
+    dlg.rows[0]["val"].setText("300")
+    built = dlg._build()
+    app.processEvents()
+    if built.df.empty or "筛选后预计" not in dlg.preview.text():
+        raise AssertionError("筛选对话框没有生成预览/结果")
+    return f"单条件 {len(numeric.df)} 行；AND 组合 {len(combo.df)} 行；对话框 {len(built.df)} 行"
+
+
+def _project_roundtrip():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.load_path(os.path.join(ROOT, "data", "demo_sales.csv"))
+    win.tabs.setCurrentIndex(3)
+    win.modeler.y.setCurrentText("销售额")
+    win.modeler.vars.set_all(True)
+    path = os.path.join(ROOT, "artifacts", "_audit_project.datalens.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    win.save_project(path)
+
+    win2 = MainWindow()
+    win2.open_project(path)
+    app.processEvents()
+    ok = (
+        win2.ds is not None
+        and win2.ds.df.shape == win.ds.df.shape
+        and [c.kind for c in win2.ds.columns] == [c.kind for c in win.ds.columns]
+        and win2.modeler.y.currentText() == "销售额"
+        and win2.tabs.currentIndex() == 3
+    )
+    os.remove(path)
+    if not ok:
+        raise AssertionError("项目恢复后的数据或界面状态不一致")
+    return f"{win2.ds.shape_text}，恢复页签与因变量"
+
+
 def _excel_roundtrip(ds):
     path = os.path.join(ROOT, "artifacts", "_audit.xlsx")
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -367,6 +428,88 @@ def _report_check():
         if key not in text:
             raise AssertionError(f"报告缺少「{key}」")
     return f"{len(text) // 1024} KB，含表格与内嵌图"
+
+
+def _pdf_check():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.load_path(os.path.join(ROOT, "data", "demo_sales.csv"))
+    win.overview._preview()
+    app.processEvents()
+    path = os.path.join(ROOT, "artifacts", "_audit_report.pdf")
+    win.export_pdf(path)
+    if not os.path.exists(path):
+        raise AssertionError("PDF 没有生成")
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        head = f.read(4)
+    os.remove(path)
+    if head != b"%PDF" or size < 20_000:
+        raise AssertionError(f"PDF 内容异常：{head!r}，{size} 字节")
+    return f"{size // 1024} KB"
+
+
+def _async_search():
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.load_path(os.path.join(ROOT, "data", "demo_sales.csv"))
+    win.tabs.setCurrentIndex(3)
+    modeler = win.modeler
+    modeler.y.setCurrentText("销售额")
+    modeler.vars.set_all(True)
+    modeler._start_search()
+    if modeler.progress.isHidden():
+        raise AssertionError("后台搜索时进度条没有出现")
+    worker = modeler._worker
+    if worker is None:
+        raise AssertionError("后台线程没有启动")
+    loop = QEventLoop()
+    worker.finished.connect(loop.quit)
+    QTimer.singleShot(60_000, loop.quit)
+    loop.exec()
+    if worker.isRunning():
+        worker.wait(60_000)
+    app.processEvents()
+    if modeler.eq_table.rowCount() == 0:
+        raise AssertionError("后台搜索结束后方程表为空")
+    if not modeler.go.isEnabled() or not modeler.progress.isHidden():
+        raise AssertionError("后台搜索结束后没有恢复按钮/进度条")
+    return f"后台完成 {modeler.eq_table.rowCount()} 条方程"
+
+
+def _edit_check():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.load_path(os.path.join(ROOT, "data", "demo_sales.csv"))
+    app.processEvents()
+    table = win.overview.preview_table
+    headers = [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())]
+    col = headers.index("销售额")
+    uid_before = win.ds.uid
+    table.item(0, col).setText("999.5")
+    app.processEvents()
+    if abs(float(win.ds.df.iloc[0]["销售额"]) - 999.5) > 1e-9:
+        raise AssertionError("预览表修改没有写回 Dataset")
+    if win.ds.uid == uid_before:
+        raise AssertionError("修改数据后没有使模型缓存失效")
+    table.item(0, col).setText("abc")
+    app.processEvents()
+    if abs(float(win.ds.df.iloc[0]["销售额"]) - 999.5) > 1e-9:
+        raise AssertionError("非法输入没有回退")
+    return "写入生效、缓存失效，非法值被拒绝并回退"
 
 
 def _theme_check():

@@ -12,6 +12,7 @@ import pandas as pd
 from .io import (
     KIND_BOOLEAN,
     KIND_CATEGORY,
+    KIND_DATETIME,
     KIND_NUMERIC,
     KIND_TEXT,
     Dataset,
@@ -20,6 +21,25 @@ from .io import (
 
 NUMERIC_FILLS = {"none": "不填补", "mean": "均值", "median": "中位数", "zero": "填 0"}
 CATEGORY_FILLS = {"none": "不填补", "mode": "众数", "unknown": "填固定文字"}
+
+FILTER_OPS = {
+    "等于": "==",
+    "不等于": "!=",
+    "大于": ">",
+    "大于等于": ">=",
+    "小于": "<",
+    "小于等于": "<=",
+    "包含": "contains",
+}
+
+
+@dataclass
+class FilterCondition:
+    """一个行筛选条件，例如 销售额 > 100、渠道 等于 线上。"""
+
+    column: str
+    op: str = "=="
+    value: str = ""
 
 
 @dataclass
@@ -127,4 +147,81 @@ def clean_dataset(ds: Dataset, options: CleanOptions) -> Dataset:
         new.warnings.append("未勾选任何清洗操作，数据保持不变")
     if len(df) != total_rows:
         new.warnings.append(f"行数 {total_rows:,} → {len(df):,}")
+    return new
+
+
+def _parse_bool(text: str) -> bool:
+    value = text.strip().lower()
+    if value in {"1", "true", "是", "yes", "y", "真"}:
+        return True
+    if value in {"0", "false", "否", "no", "n", "假"}:
+        return False
+    raise ValueError("布尔列的条件值请填 1/0 或 是/否")
+
+
+def _condition_mask(df: pd.DataFrame, ds: Dataset, cond: FilterCondition) -> pd.Series:
+    if cond.column not in df.columns:
+        raise ValueError(f"列「{cond.column}」不在当前数据里")
+    s = df[cond.column]
+    kind = ds.info(cond.column).kind
+    raw = cond.value.strip()
+    op = cond.op
+
+    if op == "contains":
+        return s.astype(str).str.contains(raw, case=False, na=False, regex=False)
+
+    if kind in (KIND_NUMERIC, KIND_BOOLEAN):
+        if kind == KIND_BOOLEAN:
+            value = _parse_bool(raw)
+        else:
+            try:
+                value = float(raw)
+            except ValueError as e:
+                raise ValueError(f"「{cond.column}」是数值列，条件值要填数字") from e
+    elif kind == KIND_DATETIME:
+        value = pd.to_datetime(raw, errors="coerce")
+        if pd.isna(value):
+            raise ValueError(f"「{cond.column}」是时间列，条件值要是日期（如 2023-01-01）")
+    else:
+        if op not in ("==", "!="):
+            raise ValueError("文本/类别列只支持等于、不等于、包含")
+        value = raw
+
+    numeric = pd.to_numeric(s, errors="coerce") if kind == KIND_NUMERIC else s
+    if op == "==":
+        return numeric == value
+    if op == "!=":
+        return numeric != value
+    if op == ">":
+        return numeric > value
+    if op == ">=":
+        return numeric >= value
+    if op == "<":
+        return numeric < value
+    if op == "<=":
+        return numeric <= value
+    raise ValueError(f"未知的筛选条件：{op}")
+
+
+def filter_dataset(ds: Dataset, conditions: list[FilterCondition], how: str = "and") -> Dataset:
+    """按一组条件筛选行，返回新的 Dataset；没有命中行时抛 ValueError。"""
+    if not conditions:
+        raise ValueError("至少需要一个筛选条件")
+    mask = pd.Series(True, index=ds.df.index)
+    for cond in conditions:
+        m = _condition_mask(ds.df, ds, cond).fillna(False)
+        mask = (mask & m) if how == "and" else (mask | m)
+
+    out = ds.df[mask.to_numpy()]
+    if out.empty:
+        raise ValueError("没有符合条件的数据行，请放宽条件")
+    base_source = ds.source.replace("（已筛选）", "")
+    new = load_dataset_from_frame(out, source=base_source + "（已筛选）")
+    new.group_col = ds.group_col if ds.group_col in new.names else None
+    new.index_col = ds.index_col if ds.index_col in new.names else None
+    desc = "；".join(f"{c.column} {c.op} {c.value}" for c in conditions)
+    new.warnings = list(ds.warnings) + [
+        f"筛选条件（{'且' if how == 'and' else '或'}）：{desc}",
+        f"行数 {len(ds.df):,} → {len(out):,}",
+    ]
     return new

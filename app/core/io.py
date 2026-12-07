@@ -145,6 +145,10 @@ class Dataset:
             )
         return pd.DataFrame(rows)
 
+    def touch(self) -> None:
+        """数据内容被就地修改后换一个 uid，让按"同一份数据"缓存的模型结果失效。"""
+        self.uid = uuid.uuid4().hex
+
     def set_kind(self, name: str, kind: str) -> list[str]:
         """手动覆盖某列的分析类型，返回给界面显示的提示。
 
@@ -200,6 +204,7 @@ class Dataset:
             self.index_col = None
         if self.group_col == name and kind not in (KIND_CATEGORY, KIND_BOOLEAN, KIND_TEXT):
             self.group_col = None
+        self.touch()
         notes.append(f"「{name}」已改为{KIND_LABEL[kind]}")
         return notes
 
@@ -242,7 +247,7 @@ def _classify(series: pd.Series) -> str:
             return KIND_TEXT
         if ss.nunique() / max(len(ss), 1) < 0.05 and ss.nunique() < 200:
             return KIND_CATEGORY
-        parsed = pd.to_datetime(ss.head(400), errors="coerce")
+        parsed = pd.to_datetime(ss.head(400), errors="coerce", format="mixed")
         if parsed.notna().mean() > 0.85:
             return KIND_DATETIME
         nums = pd.to_numeric(ss.head(400), errors="coerce")
