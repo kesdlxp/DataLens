@@ -14,6 +14,19 @@ python3 run_data_lens.py 某个数据目录      # 多文件合并（如上证A�
 
 Windows 上把 `python3` 换成 `python` 即可。工具栏：打开数据 / 打开文件夹 / 载入演示数据 / 时序派生列 / 导出图表 / 深色浅色。
 
+## 一键启动（Windows）
+
+双击仓库根目录的 **`启动DataLens.bat`** 即可，不需要先打开终端：
+
+- 自动在 `py` 启动器、Anaconda / Miniconda、PATH 和常见安装目录里找一个 **Python 3.10+ 且依赖齐全** 的解释器（本机装的 `D:\python\python.exe` 如果坏了会被自动跳过）；
+- 缺少依赖时会询问是否执行 `pip install -r requirements.txt`；
+- 把数据文件或文件夹直接拖到 bat 上（或 `启动DataLens.bat "D:\数据\销售.csv"`）可以带数据启动；
+- 默认保留控制台窗口，启动失败能看到报错；`启动DataLens.bat -Quiet` 用 `pythonw` 后台启动，不留窗口；
+- `启动DataLens.bat -Check` 只体检不启动，打印选中的解释器、pandas / PySide6 版本并试导入界面模块；
+- 想强制指定解释器，设环境变量 `DATALENS_PYTHON` 为 `python.exe` 的完整路径。
+
+bat 只负责转交参数，真正逻辑在 `launch.ps1`；两个文件都要和 `run_data_lens.py` 放在同一目录。
+
 ## 自检
 
 ```bash
@@ -65,6 +78,8 @@ app/ui/      widgets 通用控件 · tabs 四个分析页 · tvm_tab 时间价�
 tests/       _support 测试公共设置 · smoke_core · smoke_ui · smoke_real · smoke_dialogs · smoke_tvm · smoke_tvm_ui · audit_features
 data/        demo_sales.csv 演示数据 · samples/ 两份真实数据样本
 docs/        AI分工与实现过程 · 货币时间价值-知识点落地对照 · 代码结构与质量约定 · 推送到GitHub
+启动DataLens.bat   Windows 一键启动入口（转交给 launch.ps1）
+launch.ps1         启动器逻辑：找 Python、查依赖、处理数据路径
 ```
 
 ## 架构一览
