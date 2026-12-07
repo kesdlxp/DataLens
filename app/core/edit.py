@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .io import KIND_BOOLEAN, KIND_DATETIME, KIND_NUMERIC, Dataset
+from .io import KIND_BOOLEAN, KIND_DATETIME, KIND_NUMERIC, ColumnInfo, Dataset
 
 _MISSING = ("", "—", "NaN", "nan", "None", "NaT")
 _TRUE = {"1", "true", "是", "yes", "y", "真"}
@@ -84,3 +84,91 @@ def restore_cell(ds: Dataset, row_label, name: str, value) -> None:
     ds.df.at[row_label, name] = value
     _refresh_info(ds, name)
     ds.touch()
+
+
+def refresh_all_info(ds: Dataset) -> None:
+    for info in ds.columns:
+        _refresh_info(ds, info.name)
+
+
+def _missing_value(kind: str):
+    if kind == KIND_NUMERIC:
+        return np.nan
+    if kind == KIND_DATETIME:
+        return pd.NaT
+    return pd.NA
+
+
+def add_row(ds: Dataset):
+    """在末尾追加一行全缺失记录，返回新行的索引标签。"""
+    index = ds.df.index
+    if len(index) and pd.api.types.is_integer_dtype(index):
+        label = int(index.max()) + 1
+    else:
+        label = len(index)
+    while label in index:
+        label += 1
+    ds.df.loc[label] = {c.name: _missing_value(c.kind) for c in ds.columns}
+    refresh_all_info(ds)
+    ds.touch()
+    return label
+
+
+def delete_rows(ds: Dataset, labels) -> int:
+    """按索引标签删除行；删空时抛 ValueError。"""
+    wanted = [label for label in labels if label in ds.df.index]
+    if not wanted:
+        return 0
+    ds.df.drop(index=wanted, inplace=True)
+    if ds.df.empty:
+        raise ValueError("删除后没有剩余数据行")
+    refresh_all_info(ds)
+    ds.touch()
+    return len(wanted)
+
+
+def add_column(ds: Dataset, name: str, kind: str) -> None:
+    """在末尾新增一列（全缺失），由用户随后在表里填写。"""
+    name = str(name).strip()
+    if not name:
+        raise ValueError("列名不能为空")
+    if name in ds.df.columns:
+        raise ValueError(f"列「{name}」已经存在")
+    if kind == KIND_NUMERIC:
+        series = pd.Series(np.nan, index=ds.df.index, dtype="float64")
+    elif kind == KIND_DATETIME:
+        series = pd.Series(pd.NaT, index=ds.df.index, dtype="datetime64[ns]")
+    elif kind == KIND_BOOLEAN:
+        series = pd.Series(pd.NA, index=ds.df.index, dtype="boolean")
+    else:
+        series = pd.Series(pd.NA, index=ds.df.index, dtype="object")
+    ds.df[name] = series
+    ds.columns.append(
+        ColumnInfo(
+            name=name,
+            kind=kind,
+            original_dtype=str(series.dtype),
+            missing=len(ds.df),
+            missing_ratio=1.0,
+            distinct=0,
+            description="手动新增",
+        )
+    )
+    ds.touch()
+
+
+def delete_columns(ds: Dataset, names) -> int:
+    """删除指定列；不允许把列删光。"""
+    wanted = [n for n in names if n in ds.df.columns]
+    if not wanted:
+        return 0
+    if len(wanted) >= ds.df.shape[1]:
+        raise ValueError("不能删除全部列")
+    ds.df.drop(columns=wanted, inplace=True)
+    ds.columns = [c for c in ds.columns if c.name not in wanted]
+    if ds.index_col in wanted:
+        ds.index_col = None
+    if ds.group_col in wanted:
+        ds.group_col = None
+    ds.touch()
+    return len(wanted)

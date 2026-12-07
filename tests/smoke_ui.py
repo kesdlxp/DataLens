@@ -31,6 +31,7 @@ def main() -> int:
     win.load_path(DATA)
     win.show()
     app.processEvents()
+    problems = []
     if win.overview.preview_table.rowCount() == 0:
         problems.append("数据预览表为空")
     if win.overview.preview_plot.canvas is not None:
@@ -44,8 +45,6 @@ def main() -> int:
             break
     if win.observer.col.currentText() != "销售额":
         problems.append(f"双击变量没有填入观察页：{win.observer.col.currentText()}")
-
-    problems = []
 
     # ① 总览
     win.tabs.setCurrentIndex(0)

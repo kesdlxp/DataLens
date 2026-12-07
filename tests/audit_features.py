@@ -15,6 +15,7 @@ import pandas as pd  # noqa: E402
 
 from app.core import clean as cl  # noqa: E402
 from app.core import derive as dv  # noqa: E402
+from app.core import edit as edit_core  # noqa: E402
 from app.core import io as dsio  # noqa: E402
 from app.core import models as mdl  # noqa: E402
 from app.core import stats as st  # noqa: E402
@@ -55,6 +56,7 @@ def main() -> int:
     check("1 加载", "列类型手动覆盖", lambda: _type_override(demo))
     check("1 加载", "按条件筛选", lambda: _filter_check(demo))
     check("1 加载", "项目保存/读取", _project_roundtrip)
+    check("1 加载", "增删行列", lambda: _structure_check(demo))
 
     # ---------- 要求 2：变化 / 范围 / 异常 ----------
     check("2 变化", "时间轴趋势+滑动带", lambda: f"{len(st.rolling(ashare, '涨跌幅(%)', 20))} 行")
@@ -104,6 +106,7 @@ def main() -> int:
     check("5 界面", "可编辑数据预览", _edit_check)
     check("5 界面", "全表编辑与撤销", _full_edit_check)
     check("5 界面", "操作历史", _history_check)
+    check("5 界面", "历史筛选与 Markdown", _history_filter_check)
     check("5 界面", "深色主题切换", lambda: _theme_check())
 
     # ---------- 要求 7：独立软件 ----------
@@ -562,6 +565,62 @@ def _history_check():
     if "操作记录" not in win._report_html():
         raise AssertionError("报告里没有操作记录小节")
     return f"{len(win.history.entries)} 条记录，最近：自检"
+
+
+def _structure_check(demo):
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.edit_dialog import EditTableDialog
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    ds = dsio.load_dataset(os.path.join(ROOT, "data", "demo_sales.csv"))
+    rows, cols = ds.df.shape
+    label = edit_core.add_row(ds)
+    if len(ds.df) != rows + 1:
+        raise AssertionError("添加行没有生效")
+    edit_core.add_column(ds, "新增列", "numeric")
+    if ds.info("新增列").kind != "numeric" or ds.df.shape[1] != cols + 1:
+        raise AssertionError("添加列没有生效")
+    edit_core.delete_rows(ds, [label])
+    edit_core.delete_columns(ds, ["新增列"])
+    if ds.df.shape != (rows, cols):
+        raise AssertionError("删除行列后形状没有恢复")
+
+    dlg = EditTableDialog(ds)
+    dlg._add_row()
+    if len(ds.df) != rows + 1:
+        raise AssertionError("对话框添加行没有生效")
+    dlg._undo()
+    if len(ds.df) != rows:
+        raise AssertionError("结构撤销没有恢复行数")
+    return "增行/增列/删行/删列/结构撤销均正常"
+
+
+def _history_filter_check():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.load_path(os.path.join(ROOT, "data", "demo_sales.csv"))
+    app.processEvents()
+    win._log("测试动作A", "alpha 关键字")
+    win._log("测试动作B", "beta")
+    win.history_search.setText("alpha")
+    app.processEvents()
+    if win.history_table.rowCount() != 1:
+        raise AssertionError(f"历史筛选应剩 1 条，实际 {win.history_table.rowCount()}")
+    if win.history_table.item(0, 1).text() != "测试动作A":
+        raise AssertionError("历史筛选结果不正确")
+    path = os.path.join(ROOT, "artifacts", "_audit_history.md")
+    win.export_history(path)
+    text = open(path, encoding="utf-8").read()
+    os.remove(path)
+    if "# DataLens 分析日志" not in text or "测试动作A" not in text:
+        raise AssertionError("Markdown 导出内容不完整")
+    win.history_search.clear()
+    return "关键字筛选 1 条，Markdown 导出正常"
 
 
 def _theme_check():

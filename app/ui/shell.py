@@ -19,11 +19,15 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDockWidget,
     QFileDialog,
+    QHBoxLayout,
+    QHeaderView,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
     QMenu,
+    QPushButton,
     QTableWidget,
     QTabWidget,
     QTextBrowser,
@@ -54,7 +58,7 @@ QPushButton#Primary { background: #2563eb; color: white; border: none; font-weig
 QPushButton#Primary:hover { background: #1d4ed8; }
 QToolButton { background: #ffffff; border: 1px solid #d6d9de; border-radius: 7px; padding: 6px 10px; }
 QToolButton:hover { background: #f1f5f9; border-color: #94a3b8; }
-QComboBox, QSpinBox, QDoubleSpinBox { background: white; border: 1px solid #d6d9de; border-radius: 6px; padding: 4px 8px; }
+QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox { background: white; border: 1px solid #d6d9de; border-radius: 6px; padding: 4px 8px; }
 QTabWidget::pane { border: none; background: transparent; }
 QTabBar::tab { background: transparent; padding: 9px 18px; border-bottom: 2px solid transparent; color: #6b7280; }
 QTabBar::tab:selected { color: #2563eb; border-bottom: 2px solid #2563eb; font-weight: 600; }
@@ -76,7 +80,7 @@ DARK = """
 * { color: #e5e7eb; }
 QMainWindow, QWidget { background: #16181d; }
 QToolBar { background: #1d2026; border-bottom: 1px solid #2a2e36; }
-QPushButton, QToolButton, QComboBox, QSpinBox, QDoubleSpinBox, QTableWidget, QListWidget {
+QPushButton, QToolButton, QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox, QTableWidget, QListWidget {
   background: #1d2026; border-color: #343941; }
 QGroupBox#Card { background: #1d2026; border-color: #2a2e36; }
 QGroupBox#Card::title { color: #e5e7eb; }
@@ -184,9 +188,27 @@ class MainWindow(QMainWindow):
         self.history_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.history_table.verticalHeader().hide()
         self.history_table.horizontalHeader().setStretchLastSection(True)
+        hist_page = QWidget()
+        hl = QVBoxLayout(hist_page)
+        hl.setContentsMargins(0, 0, 0, 0)
+        self.history_search = QLineEdit()
+        self.history_search.setPlaceholderText("搜索动作或详情…")
+        self.history_search.setClearButtonEnabled(True)
+        hl.addWidget(self.history_search)
+        hrow = QHBoxLayout()
+        self.history_action = QComboBox()
+        self.history_action.addItem("全部动作", "")
+        export_hist = QPushButton("导出 Markdown…")
+        hrow.addWidget(self.history_action, 1)
+        hrow.addWidget(export_hist)
+        hl.addLayout(hrow)
+        hl.addWidget(self.history_table, 1)
+        self.history_search.textChanged.connect(self._refresh_history)
+        self.history_action.currentIndexChanged.connect(self._refresh_history)
+        export_hist.clicked.connect(lambda: self.export_history())
         self.side_tabs = QTabWidget()
         self.side_tabs.addTab(self.explain_view, "分析结论")
-        self.side_tabs.addTab(self.history_table, "操作历史")
+        self.side_tabs.addTab(hist_page, "操作历史")
         rd = QWidget()
         rl = QVBoxLayout(rd)
         rl.setContentsMargins(6, 10, 10, 10)
@@ -208,8 +230,65 @@ class MainWindow(QMainWindow):
         self.history.add(action, detail)
         self._refresh_history()
 
+    def _sync_history_actions(self):
+        current = self.history_action.currentData() or ""
+        actions = sorted({e.action for e in self.history.entries})
+        self.history_action.blockSignals(True)
+        self.history_action.clear()
+        self.history_action.addItem("全部动作", "")
+        for action in actions:
+            self.history_action.addItem(action, action)
+        index = self.history_action.findData(current)
+        if index >= 0:
+            self.history_action.setCurrentIndex(index)
+        self.history_action.blockSignals(False)
+
     def _refresh_history(self):
-        fill_table(self.history_table, self.history.to_dataframe(), raw=True)
+        self._sync_history_actions()
+        entries = self.history.filtered(
+            self.history_search.text(), self.history_action.currentData() or ""
+        )
+        fill_table(
+            self.history_table,
+            history_mod.History.entries_to_dataframe(entries),
+            raw=True,
+        )
+        header = self.history_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+
+    def export_history(self, path: str | None = None):
+        """把当前筛选后的操作记录导出为 Markdown 表格。"""
+        entries = self.history.filtered(
+            self.history_search.text(), self.history_action.currentData() or ""
+        )
+        if not entries:
+            self.statusBar().showMessage("当前筛选没有可导出的操作记录")
+            return
+        if path is None:
+            base = self._chart_export_dir() if self.ds is not None else os.getcwd()
+            start = os.path.join(base, "DataLens分析日志.md")
+            dlg = QFileDialog(self, "导出操作历史", start, "Markdown 文件 (*.md)")
+            dlg.setAcceptMode(QFileDialog.AcceptSave)
+            dlg.setDefaultSuffix("md")
+            dlg.setOption(QFileDialog.DontUseNativeDialog, True)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            files = dlg.selectedFiles()
+            if not files:
+                return
+            path = files[0]
+        if not path.lower().endswith((".md", ".markdown")):
+            path += ".md"
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.history.to_markdown(entries))
+        except OSError as e:
+            self.statusBar().showMessage(f"日志导出失败：{e}")
+            return
+        self.statusBar().showMessage(f"操作日志已导出：{path}")
+        self._log("导出日志", os.path.basename(path))
 
     def edit_data(self):
         if self.ds is None:
@@ -217,9 +296,16 @@ class MainWindow(QMainWindow):
             return
         dlg = EditTableDialog(self.ds, self)
         dlg.exec()
-        if dlg.model.edit_count:
-            self._on_data_edited()
-            self._log("全表编辑", f"修改 {dlg.model.edit_count} 个单元格")
+        if dlg.model.undo_stack or dlg.structure_stack:
+            self._apply_dataset(
+                self.ds,
+                "全表编辑已写回；其他页签结果需要重新生成",
+                keep_tab=True,
+            )
+            self._log(
+                "全表编辑",
+                f"单元格修改 {len(dlg.model.undo_stack)} 处；增删行列 {len(dlg.structure_stack)} 次",
+            )
 
     # ---------- 数据 ----------
     def _file_dialog(self, start: str) -> QFileDialog:
