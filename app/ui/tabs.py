@@ -317,16 +317,32 @@ class ObserverTab(BaseTab):
         QApplication.processEvents()
         try:
             s = pd.to_numeric(self.ds.df[col], errors="coerce")
+            if s.dropna().empty:
+                self.trend_plot.clear()
+                self.dist_plot.clear()
+                fill_table(self.stat_table, None)
+                fill_table(self.out_table, None)
+                self.explain.emit(f"<b>{col}</b> 没有有效数值，无法做描述统计与异常判定。")
+                return
             res = st.detect_outliers(self.ds, col, self.method.currentText(), self.sens.value() / 100)
             desc = st.describe(self.ds, col)
             fill_table(self.stat_table, pd.DataFrame(list(desc.items()), columns=["指标", "数值"]))
 
             xname = self.xcol.currentText()
             is_time = bool(xname) and self.ds.info(xname).kind == KIND_DATETIME
-            x = self.ds.df[xname] if xname else pd.Series(np.arange(len(s)))
-            band = st.rolling(self.ds, col, self.win_spin.value(), x=x)
-            self.trend_plot.show_figure(plt_.plot_trend(band["x"], band, col, is_time, res.mask, "变化情况"))
-            self.dist_plot.show_figure(plt_.plot_distribution(s, col, res.bounds, desc))
+            x = self.ds.df[xname] if xname else pd.Series(np.arange(len(s)), index=self.ds.df.index)
+            if st.is_discrete(self.ds.df[col]):
+                self.trend_plot.show_figure(plt_.plot_value_counts(s, col, res.bounds))
+                self.dist_plot.show_figure(plt_.plot_discrete_sequence(x, s, col, is_time, res.mask))
+                extra = (
+                    f"<br>该列只有 {int(s.dropna().nunique())} 种整数取值，"
+                    "所以用「取值频数 + 按行序跳动」展示；连续趋势与 ±2σ 带对离散列没有意义，异常判据仅作参考。"
+                )
+            else:
+                band = st.rolling(self.ds, col, self.win_spin.value(), x=x)
+                self.trend_plot.show_figure(plt_.plot_trend(band["x"], band, col, is_time, res.mask, "变化情况"))
+                self.dist_plot.show_figure(plt_.plot_distribution(s, col, res.bounds, desc))
+                extra = "<br>提示：明显偏态时优先用 IQR/MAD，3σ 会误判。"
             tbl = st.outlier_table(self.ds, col, res)
             fill_table(self.out_table, tbl)
             self.explain.emit(
@@ -334,7 +350,7 @@ class ObserverTab(BaseTab):
                 f"判据区间 [{res.bounds[0]:.4g}, {res.bounds[1]:.4g}]。{res.detail}<br>"
                 f"极差 {desc.get('极差', float('nan')):.4g}，中间 50% 落在 IQR [{desc.get('Q1', 0):.4g}, {desc.get('Q3', 0):.4g}]，"
                 f"偏度 {desc.get('偏度', 0):.2f}（{'右偏' if desc.get('偏度', 0) > 0.5 else '左偏' if desc.get('偏度', 0) < -0.5 else '近似对称'}）。"
-                + "<br>提示：明显偏态时优先用 IQR/MAD，3σ 会误判。"
+                + extra
             )
         finally:
             QApplication.restoreOverrideCursor()

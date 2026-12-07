@@ -31,6 +31,20 @@ def clean(df: pd.DataFrame, col: str) -> pd.Series:
     return pd.to_numeric(df[col], errors="coerce").dropna()
 
 
+def is_discrete(s: pd.Series, max_unique: int = 12) -> bool:
+    """整数型且取值很少的列。这类列画"趋势 + ±2σ 带"、KDE 都会误导。"""
+    v = s.dropna()
+    if v.empty or not pd.api.types.is_numeric_dtype(v):
+        return False
+    if v.nunique() > max_unique:
+        return False
+    try:
+        arr = v.to_numpy(float)
+        return bool(np.allclose(arr, np.round(arr)))
+    except (TypeError, ValueError):
+        return False
+
+
 def describe(ds: Dataset, col: str) -> dict:
     s = clean(ds.df, col)
     if s.empty:

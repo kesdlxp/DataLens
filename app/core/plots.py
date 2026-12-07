@@ -192,6 +192,81 @@ def plot_distribution(s: pd.Series, col: str, bounds: tuple[float, float] | None
     return f
 
 
+def plot_value_counts(s: pd.Series, col: str, bounds: tuple[float, float] | None = None) -> Figure:
+    """离散列：按取值画频数条形图，异常判据用虚线标在对应取值位置。"""
+    counts = s.dropna().value_counts().sort_index()
+    f, a = _fig(9.2, 3.8)
+    if counts.empty:
+        a.text(0.5, 0.5, "无有效数据", ha="center", va="center", transform=a.transAxes, color=MUTED)
+        return f
+    xs = np.arange(len(counts))
+    vals = counts.to_numpy(float)
+    bad = np.zeros(len(counts), dtype=bool)
+    if bounds is not None and np.isfinite(bounds[0]):
+        index = counts.index.to_numpy(float)
+        bad = (index < bounds[0]) | (index > bounds[1])
+    colors = [PALETTE[5] if flag else PALETTE[0] for flag in bad]
+    a.bar(xs, vals, color=colors, alpha=0.85, width=0.72)
+    for i, v in enumerate(vals):
+        a.text(i, v, f"{int(v):,}", ha="center", va="bottom", fontsize=8, color=INK)
+    a.set_xticks(xs, [f"{v:g}" for v in counts.index])
+    a.set_ylabel("记录数")
+    a.set_ylim(0, max(vals.max() * 1.15, 1) if len(vals) else 1)
+    if bounds is not None and np.isfinite(bounds[0]):
+        index = counts.index.to_numpy(float)
+        for bound in bounds:
+            pos = np.searchsorted(index, float(bound)) - 0.5
+            a.axvline(pos, color=PALETTE[5], ls="--", lw=1.2)
+        n_out = int(vals[bad].sum()) if len(vals) else 0
+        sub = f"{len(counts)} 种取值，共 {int(vals.sum()):,} 个非空；判据外 {n_out} 个（红色）"
+    else:
+        sub = f"{len(counts)} 种取值，共 {int(vals.sum()):,} 个非空"
+    _title(a, f"取值频数：{col}", sub)
+    return f
+
+
+def plot_discrete_sequence(x: pd.Series, s: pd.Series, col: str, is_time: bool,
+                           outliers: pd.Series | None = None) -> Figure:
+    """离散列：按行序/时间看取值如何跳动（加轻微抖动避免点重叠），右侧配箱线图。"""
+    frame = pd.DataFrame({"x": x, "y": s}).dropna()
+    f, axes = _fig(9.2, 4.2, 1, 2, width_ratios=[2.6, 1])
+    a1, a2 = axes
+    if frame.empty:
+        a1.text(0.5, 0.5, "无有效数据", ha="center", va="center", transform=a1.transAxes, color=MUTED)
+        a2.axis("off")
+        return f
+    xs = pd.to_datetime(frame["x"]) if is_time else frame["x"]
+    ys = pd.to_numeric(frame["y"], errors="coerce")
+    jitter = pd.Series(((np.arange(len(frame)) % 5) - 2) * 0.06, index=frame.index)
+    if outliers is not None:
+        mask = outliers.reindex(frame.index).fillna(False).astype(bool)
+    else:
+        mask = pd.Series(False, index=frame.index)
+    a1.scatter(xs[~mask], ys[~mask] + jitter[~mask], s=14, color=PALETTE[0], alpha=0.55,
+               edgecolor="white", linewidth=0.3)
+    if bool(mask.any()):
+        a1.scatter(xs[mask], ys[mask] + jitter[mask], s=26, color=PALETTE[5], zorder=5, label="异常点")
+        a1.legend(fontsize=8, loc="upper left")
+    ticks = sorted(pd.unique(ys.dropna()))
+    if ticks:
+        a1.set_yticks(ticks)
+        a1.set_ylim(min(ticks) - 0.9, max(ticks) + 0.9)
+    a1.set_ylabel(col)
+    _title(a1, "按行序的取值（抖动显示）", "离散列没有连续趋势，看点在哪些取值上聚集与跳变")
+    if is_time:
+        _tidy_dates(a1)
+
+    bp = a2.boxplot(ys.dropna(), vert=True, patch_artist=True, widths=0.45,
+                    flierprops={"marker": "o", "ms": 4, "mfc": PALETTE[5], "mec": PALETTE[5]})
+    for box in bp["boxes"]:
+        box.set(facecolor="#eff6ff", edgecolor=PALETTE[0])
+    for median in bp["medians"]:
+        median.set(color=PALETTE[1], lw=2)
+    a2.set_xticks([])
+    _title(a2, "箱线图")
+    return f
+
+
 def plot_range_profile(s: pd.Series, col: str) -> Figure:
     """范围与百分位剖面。"""
     v = s.dropna().astype(float)

@@ -62,6 +62,7 @@ def main() -> int:
     check("2 变化", "时间轴趋势+滑动带", lambda: f"{len(st.rolling(ashare, '涨跌幅(%)', 20))} 行")
     check("2 变化", "无时间列时按行序", lambda: f"{len(st.rolling(credit, '年龄', 5))} 行")
     check("2 范围", "描述统计", lambda: f"极差 {st.describe(ashare, '收盘价(元)')['极差']:.2f}")
+    check("2 范围", "离散列图表", _discrete_view)
     for m in st.OUTLIER_METHODS:
         check("2 异常", m, lambda m=m: f"{st.detect_outliers(ashare, '涨跌幅(%)', m).count} 个")
     check("2 异常", "异常记录表", lambda: f"{len(st.outlier_table(ashare, '涨跌幅(%)', st.detect_outliers(ashare, '涨跌幅(%)', 'MAD（稳健，抗污染）')))} 行")
@@ -182,6 +183,26 @@ def _stepwise_binary(credit):
     if not text_steps:
         raise AssertionError("字符串标签的二分类没有产出逐步回归步骤")
     return f"数值标签 {len(steps)} 步；字符串标签 {len(text_steps)} 步"
+
+
+def _discrete_view():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.load_path(CREDIT)
+    win.tabs.setCurrentIndex(1)
+    win.observer.col.setCurrentText("连续12个月份活跃")
+    win.observer.refresh()
+    app.processEvents()
+    text = win.explain_view.toPlainText()
+    if "种整数取值" not in text:
+        raise AssertionError("离散列没有切换到频数视图")
+    if win.observer.trend_plot.canvas is None or win.observer.dist_plot.canvas is None:
+        raise AssertionError("离散列图表没有生成")
+    return "离散列改用「取值频数 + 行序抖动」，不再画连续趋势带"
 
 
 def _effect_and_posthoc(demo):
@@ -478,11 +499,19 @@ def _async_search():
     if worker is None:
         raise AssertionError("后台线程没有启动")
     loop = QEventLoop()
-    worker.finished.connect(loop.quit)
+    finished = {"ok": False}
+
+    def _mark_finished():
+        finished["ok"] = True
+        loop.quit()
+
+    worker.finished.connect(_mark_finished)
     QTimer.singleShot(60_000, loop.quit)
     loop.exec()
-    if worker.isRunning():
-        worker.wait(60_000)
+    if not finished["ok"]:
+        current = modeler._worker
+        if current is not None and current.isRunning():
+            current.wait(60_000)
     app.processEvents()
     if modeler.eq_table.rowCount() == 0:
         raise AssertionError("后台搜索结束后方程表为空")
