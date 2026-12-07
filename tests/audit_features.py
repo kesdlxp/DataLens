@@ -108,6 +108,7 @@ def main() -> int:
     check("5 界面", "全表编辑与撤销", _full_edit_check)
     check("5 界面", "操作历史", _history_check)
     check("5 界面", "历史筛选与 Markdown", _history_filter_check)
+    check("5 界面", "生图进度条", _busy_check)
     check("5 界面", "深色主题切换", lambda: _theme_check())
 
     # ---------- 要求 7：独立软件 ----------
@@ -650,6 +651,27 @@ def _history_filter_check():
         raise AssertionError("Markdown 导出内容不完整")
     win.history_search.clear()
     return "关键字筛选 1 条，Markdown 导出正常"
+
+
+def _busy_check():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.load_path(os.path.join(ROOT, "data", "demo_sales.csv"))
+    win.tabs.setCurrentIndex(1)
+    seen = []
+    win.observer.busy.connect(lambda text: seen.append(text))
+    win.observer.col.setCurrentText("销售额")
+    win.observer.refresh()
+    app.processEvents()
+    if not seen:
+        raise AssertionError("生图时没有发出进度信号")
+    if not win.busy_bar.isHidden():
+        raise AssertionError("生图结束后进度条没有收起")
+    return f"显示「{seen[-1]}」后自动收起"
 
 
 def _theme_check():

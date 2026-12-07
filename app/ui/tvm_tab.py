@@ -10,6 +10,7 @@ import pandas as pd
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -57,6 +58,8 @@ def _table(parent=None) -> QTableWidget:
 
 class TvmTab(QWidget):
     explain = Signal(str)
+    busy = Signal(str)
+    ready = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -73,6 +76,13 @@ class TvmTab(QWidget):
 
     def note(self, text: str):
         self.explain.emit(text)
+
+    def _begin_busy(self, text: str):
+        self.busy.emit(text)
+        QApplication.processEvents()
+
+    def _end_busy(self):
+        self.ready.emit()
 
     # ---------- ① 复利与 EAR ----------
     def _build_compound(self) -> QWidget:
@@ -147,7 +157,11 @@ class TvmTab(QWidget):
         fv = (tvm.cc_fv(pv, r, t) if np.isinf(m) else tvm.ci_fv(pv, r, t, m))
         cc = tvm.cc_fv(pv, r, t)
         fill_table(self.c_table, tbl.assign(**{"终值 FV": tbl["终值 FV"].round(4)}))
-        self.c_plot.show_figure(plt_.plot_tvm_convergence(tbl, cc))
+        self._begin_busy("正在生成复利频数图…")
+        try:
+            self.c_plot.show_figure(plt_.plot_tvm_convergence(tbl, cc))
+        finally:
+            self._end_busy()
         self.note(
             f"PV={pv:g}，R={r:.2%}，T={t:g}：按所选频数 m={self.c_m.currentText()} 得 FV=<b>{fv:.4f}</b>，"
             f"连续复利极限 FV=<b>{cc:.4f}</b>。<br>课件结论：同一名义利率下频数越大终值越高，"
@@ -247,9 +261,13 @@ class TvmTab(QWidget):
             return
         sc = rep["schedule"]
         fill_table(self.l_table, sc.round(2))
-        self.l_plot.show_figure(
-            plt_.plot_loan_schedule(sc, f"{mode}：{B:,.0f} 元 / {r:.2%} / {n} 期")
-        )
+        self._begin_busy("正在生成还款计划图…")
+        try:
+            self.l_plot.show_figure(
+                plt_.plot_loan_schedule(sc, f"{mode}：{B:,.0f} 元 / {r:.2%} / {n} 期")
+            )
+        finally:
+            self._end_busy()
         extra = ""
         if "月供" in rep and rep["月供"]:
             extra = f"月供恒为 <b>{rep['月供']:,.2f}</b> 元，"
@@ -343,8 +361,12 @@ class TvmTab(QWidget):
         cvx = tvm.convexity(tail, r, periods)
         est = tvm.price_change_estimate(tail, r, 0.01, periods)
         fill_table(self.cf_table, weights.round(6))
-        self.cf_plot1.show_figure(plt_.plot_npv_curve(cf, -0.5, 1.5, ir))
-        self.cf_plot2.show_figure(plt_.plot_duration_profile(weights, dur, mod))
+        self._begin_busy("正在生成 NPV 与久期图…")
+        try:
+            self.cf_plot1.show_figure(plt_.plot_npv_curve(cf, -0.5, 1.5, ir))
+            self.cf_plot2.show_figure(plt_.plot_duration_profile(weights, dur, mod))
+        finally:
+            self._end_busy()
         sc_count = tvm.sign_changes(cf)
         self.note(
             f"NPV@{r:.2%} = <b>{val:,.4f}</b>；IRR = "
@@ -444,7 +466,11 @@ class TvmTab(QWidget):
             self.note(f"列「{col}」有效数值不足，无法计算收益率。")
             return
         scope = f"实体「{entity}」" if entity else "整表"
-        self.p_plot.show_figure(plt_.plot_returns(rep["价格"], rep["简单收益率"], rep["对数收益率"]))
+        self._begin_busy("正在生成收益率图…")
+        try:
+            self.p_plot.show_figure(plt_.plot_returns(rep["价格"], rep["简单收益率"], rep["对数收益率"]))
+        finally:
+            self._end_busy()
         tbl = pd.DataFrame({
             "指标": ["区间简单收益", "对数收益之和", "由对数还原的简单收益", "可加性误差",
                     "年化对数收益", "年化简单收益", "年化波动率"],

@@ -102,6 +102,8 @@ class SearchWorker(QThread):
 class BaseTab(QWidget):
     explain = Signal(str)
     changed = Signal()
+    busy = Signal(str)
+    ready = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -116,6 +118,14 @@ class BaseTab(QWidget):
 
     def note(self, text: str):
         self.explain.emit(text)
+
+    def begin_busy(self, text: str):
+        """通知主窗口显示"正在生图"进度条；同步绘图前先让进度条画出来。"""
+        self.busy.emit(text)
+        QApplication.processEvents()
+
+    def end_busy(self):
+        self.ready.emit()
 
 
 # ================= 1. 数据总览 =================
@@ -222,9 +232,13 @@ class OverviewTab(BaseTab):
     def _preview(self):
         if self.ds is None:
             return
-        kinds = {c: self.ds.info(c).kind for c in self.ds.names}
-        self.preview_plot.show_figure(plt_.plot_overview(self.ds.df, kinds))
-        self.explain.emit("右上为类别构成，右下为相关矩阵；相关矩阵是回归建模时挑选自变量的第一手线索。")
+        self.begin_busy("正在生成总览图…")
+        try:
+            kinds = {c: self.ds.info(c).kind for c in self.ds.names}
+            self.preview_plot.show_figure(plt_.plot_overview(self.ds.df, kinds))
+            self.explain.emit("右上为类别构成，右下为相关矩阵；相关矩阵是回归建模时挑选自变量的第一手线索。")
+        finally:
+            self.end_busy()
 
 
 # ================= 2. 单变量观察 =================
@@ -314,6 +328,7 @@ class ObserverTab(BaseTab):
             return
         col = self.col.currentText()
         QApplication.setOverrideCursor(Qt.WaitCursor)
+        self.begin_busy("正在计算异常值并绘图…")
         QApplication.processEvents()
         try:
             s = pd.to_numeric(self.ds.df[col], errors="coerce")
@@ -353,6 +368,7 @@ class ObserverTab(BaseTab):
                 + extra
             )
         finally:
+            self.end_busy()
             QApplication.restoreOverrideCursor()
 
 
@@ -498,7 +514,11 @@ class ComparatorTab(BaseTab):
             if not col or not by:
                 return
             kind = {"箱线图": "box", "小提琴图": "violin", "均值±标准差": "bar"}[self.kind.currentText()]
-            self.plot.show_figure(plt_.plot_group_compare(self.ds.df, col, by, kind))
+            self.begin_busy("正在生成分组对比图…")
+            try:
+                self.plot.show_figure(plt_.plot_group_compare(self.ds.df, col, by, kind))
+            finally:
+                self.end_busy()
             tbl = st.group_compare(self.ds, col, by)
             fill_table(self.table, tbl)
             t = st.group_test(self.ds, col, by)
@@ -532,7 +552,11 @@ class ComparatorTab(BaseTab):
             xname = self.xcol2.currentText()
             x = self.ds.df[xname] if xname else None
             is_time = bool(xname) and self.ds.info(xname).kind == KIND_DATETIME
-            self.plot.show_figure(plt_.plot_column_compare(self.ds.df, cols, x, is_time, self.norm.currentText()))
+            self.begin_busy("正在生成多列对比图…")
+            try:
+                self.plot.show_figure(plt_.plot_column_compare(self.ds.df, cols, x, is_time, self.norm.currentText()))
+            finally:
+                self.end_busy()
             fill_table(self.table, st.correlation(self.ds, cols))
             self.test_lbl.setText(
                 f"勾选 {len(cols)} 列：上图保留原始量级，中图用 {self.norm.currentText()} 归一化后比较形态；"
@@ -546,7 +570,11 @@ class ComparatorTab(BaseTab):
             freq = self.freq.currentText().split()[0]
             mode = self.periodmode.currentText()
             pc = st.period_compare(self.ds, col, tc, freq, mode)
-            self.plot.show_figure(plt_.plot_period_compare(pc, col, mode))
+            self.begin_busy("正在生成时段对比图…")
+            try:
+                self.plot.show_figure(plt_.plot_period_compare(pc, col, mode))
+            finally:
+                self.end_busy()
             # 期间列必须保留并放在第一列，否则表里看不出每一行对应哪个月/季
             period_txt = pd.to_datetime(pc["period"]).dt.strftime("%Y-%m-%d")
             tbl = pc.assign(期间=period_txt).drop(columns=["period"])
@@ -844,13 +872,17 @@ class ModelerTab(BaseTab):
         m = self.results[row]
         frame = self.ds.df[[m.target] + list(m.predictors)].dropna()
         x_col = next((c for c in m.predictors if self.ds.info(c).is_numeric), m.predictors[0])
-        if m.kind == "logit" and m.curve is None:
-            self.fit_plot.show_figure(plt_.plot_odds(m))
-        else:
-            self.fit_plot.show_figure(plt_.plot_fit(m, frame, x_col, m.target))
-        self.val_plot.show_figure(
-            plt_.plot_logit_validation(m) if m.kind == "logit" else plt_.plot_validation(m)
-        )
+        self.begin_busy("正在绘制模型图…")
+        try:
+            if m.kind == "logit" and m.curve is None:
+                self.fit_plot.show_figure(plt_.plot_odds(m))
+            else:
+                self.fit_plot.show_figure(plt_.plot_fit(m, frame, x_col, m.target))
+            self.val_plot.show_figure(
+                plt_.plot_logit_validation(m) if m.kind == "logit" else plt_.plot_validation(m)
+            )
+        finally:
+            self.end_busy()
         params = m.equation_frame()
         if m.kind == "logit" and not params.empty:
             # OR 用未四舍五入的原始系数算，避免 exp(四舍五入后系数) 的偏差

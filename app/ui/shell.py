@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMenu,
+    QProgressBar,
     QPushButton,
     QTableWidget,
     QTabWidget,
@@ -104,6 +105,14 @@ class MainWindow(QMainWindow):
         self.ds = None
         self._dark = False
         self.history = history_mod.History()
+        self._busy_text = ""
+        self.busy_bar = QProgressBar()
+        self.busy_bar.setRange(0, 0)
+        self.busy_bar.setFixedWidth(190)
+        self.busy_bar.setTextVisible(True)
+        self.busy_bar.setFormat("正在生成图表…")
+        self.busy_bar.setVisible(False)
+        self.statusBar().addPermanentWidget(self.busy_bar)
 
         tb = QToolBar()
         tb.setMovable(False)
@@ -149,8 +158,12 @@ class MainWindow(QMainWindow):
             (self.tvm, "⑤ 货币时间价值"),
         ]:
             w.explain.connect(self.set_explain)
+            w.busy.connect(self._show_busy)
+            w.ready.connect(self._hide_busy)
             self.tabs.addTab(w, name)
         self.overview.changed.connect(self._on_preview_edited)
+        self.tvm.busy.connect(self._show_busy)
+        self.tvm.ready.connect(self._hide_busy)
 
         container = QWidget()
         lay = QVBoxLayout(container)
@@ -226,6 +239,18 @@ class MainWindow(QMainWindow):
         self._refresh_history()
 
     # ---------- 操作历史 ----------
+    def _show_busy(self, text: str = "正在生成图表…"):
+        self._busy_text = text
+        self.busy_bar.setFormat(text)
+        self.busy_bar.setVisible(True)
+        self.statusBar().showMessage(text)
+        QApplication.processEvents()
+
+    def _hide_busy(self):
+        self.busy_bar.setVisible(False)
+        if self.statusBar().currentMessage() == self._busy_text:
+            self.statusBar().clearMessage()
+
     def _log(self, action: str, detail: str = ""):
         self.history.add(action, detail)
         self._refresh_history()
@@ -801,12 +826,16 @@ class MainWindow(QMainWindow):
         out = os.path.join(self._chart_export_dir(), f"图表导出_{datetime.now():%m%d_%H%M%S}")
         os.makedirs(out, exist_ok=True)
         saved = []
-        for name, area in self._chart_areas():
-            fig = area.current_figure() if area else None
-            if fig is not None:
-                p = os.path.join(out, f"{name}.png")
-                fig.savefig(p, dpi=170)
-                saved.append(p)
+        self._show_busy("正在导出图表…")
+        try:
+            for name, area in self._chart_areas():
+                fig = area.current_figure() if area else None
+                if fig is not None:
+                    p = os.path.join(out, f"{name}.png")
+                    fig.savefig(p, dpi=170)
+                    saved.append(p)
+        finally:
+            self._hide_busy()
         self.statusBar().showMessage(f"已导出 {len(saved)} 张图到 {out}")
         self._log("导出图表", f"{len(saved)} 张")
         QDesktopServices.openUrl(QUrl.fromLocalFile(out))
@@ -910,17 +939,21 @@ figure {{ margin: 12px 0; }} img {{ max-width: 100%; border: 1px solid #e5e7eb; 
         if not path.lower().endswith((".html", ".htm")):
             path += ".html"
 
+        self._show_busy("正在生成 HTML 报告…")
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(self._report_html())
-        except OSError as e:
-            self.statusBar().showMessage(f"报告保存失败：{e}")
-            return
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(self._report_html())
+            except OSError as e:
+                self.statusBar().showMessage(f"报告保存失败：{e}")
+                return
+        finally:
+            self._hide_busy()
         self.statusBar().showMessage(f"报告已保存：{path}")
         self._log("导出报告", os.path.basename(path))
 
     def export_pdf(self, path: str | None = None):
-        """把同一份报告用 Qt 的打印引擎输出为 PDF（图片先落临时目录，避免 data URI 不认）。"""
+        """把同一份报告用 Qt 打印引擎输出为 PDF；图表以 QTextDocument 资源注册，不写临时文件。"""
         if self.ds is None:
             self.statusBar().showMessage("请先加载数据")
             return
@@ -946,33 +979,37 @@ figure {{ margin: 12px 0; }} img {{ max-width: 100%; border: 1px solid #e5e7eb; 
             self.statusBar().showMessage(f"当前环境缺少 Qt 打印模块，无法导出 PDF：{e}")
             return
 
+        self._show_busy("正在生成 PDF 报告…")
         try:
-            doc = QTextDocument()
-            doc.setHtml(self._report_html(inline_images=False))
-            # 图片以 QTextDocument 资源形式注册，不落临时文件，避免 Windows 上删不掉的句柄
-            for i, (name, area) in enumerate(self._chart_areas()):
-                fig = area.current_figure() if area else None
-                if fig is None:
-                    continue
-                buf = BytesIO()
-                try:
-                    fig.savefig(buf, format="png", dpi=110)
-                except Exception:
-                    continue
-                image = QImage.fromData(buf.getvalue(), "PNG")
-                if not image.isNull():
-                    doc.addResource(QTextDocument.ImageResource, QUrl(f"fig_{i:02d}.png"), image)
-            printer = QPrinter(QPrinter.HighResolution)
-            printer.setOutputFormat(QPrinter.PdfFormat)
-            printer.setOutputFileName(path)
             try:
-                printer.setPageSize(QPageSize(QPageSize.A4))
-            except Exception:
-                pass
-            doc.print_(printer)
-        except Exception as e:
-            self.statusBar().showMessage(f"PDF 导出失败：{e}")
-            return
+                doc = QTextDocument()
+                doc.setHtml(self._report_html(inline_images=False))
+                # 图片以 QTextDocument 资源形式注册，不落临时文件，避免 Windows 上删不掉的句柄
+                for i, (name, area) in enumerate(self._chart_areas()):
+                    fig = area.current_figure() if area else None
+                    if fig is None:
+                        continue
+                    buf = BytesIO()
+                    try:
+                        fig.savefig(buf, format="png", dpi=110)
+                    except Exception:
+                        continue
+                    image = QImage.fromData(buf.getvalue(), "PNG")
+                    if not image.isNull():
+                        doc.addResource(QTextDocument.ImageResource, QUrl(f"fig_{i:02d}.png"), image)
+                printer = QPrinter(QPrinter.HighResolution)
+                printer.setOutputFormat(QPrinter.PdfFormat)
+                printer.setOutputFileName(path)
+                try:
+                    printer.setPageSize(QPageSize(QPageSize.A4))
+                except Exception:
+                    pass
+                doc.print_(printer)
+            except Exception as e:
+                self.statusBar().showMessage(f"PDF 导出失败：{e}")
+                return
+        finally:
+            self._hide_busy()
 
         if not os.path.exists(path) or os.path.getsize(path) == 0:
             self.statusBar().showMessage("PDF 导出失败：文件没有生成")
