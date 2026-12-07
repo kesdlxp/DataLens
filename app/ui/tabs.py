@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import edit as edit_core
 from ..core import io as dsio
 from ..core import models as mdl
 from ..core import plots as plt_
@@ -35,16 +36,8 @@ from .widgets import Card, ColumnCombo, HLabel, MultiColumnList, PlotArea, secti
 
 
 def _cell_text(value, raw: bool = False) -> str:
-    """表格单元格的显示文本：raw=True 时保留更多有效数字（原始数据预览用）。"""
-    if value is None:
-        return "—"
-    if isinstance(value, (float, np.floating)):
-        if not np.isfinite(value):
-            return "—"
-        return f"{value:.6g}" if raw else f"{value:,.4g}"
-    if isinstance(value, pd.Timestamp):
-        return value.strftime("%Y-%m-%d")
-    return str(value)
+    """表格单元格显示文本；预览/全表编辑共用同一套格式化规则。"""
+    return edit_core.format_cell(value, raw=raw)
 
 
 def fill_table(table: QTableWidget, df: pd.DataFrame | None, raw: bool = False):
@@ -195,35 +188,6 @@ class OverviewTab(BaseTab):
         self.preview_plot.clear()
         self.note("数据字典由列类型自动推断得到，未假设任何列名。时间列用于趋势与时间段对比，类别列用于分组对比。")
 
-    def _parse_cell(self, text: str, name: str):
-        """按列类型解析用户在预览表里输入的值；解析不了就抛 ValueError。"""
-        kind = self.ds.info(name).kind
-        raw = text.strip()
-        if raw in ("", "—", "NaN", "nan", "None", "NaT"):
-            if kind == KIND_NUMERIC:
-                return np.nan
-            if kind == KIND_DATETIME:
-                return pd.NaT
-            return pd.NA
-        if kind == KIND_NUMERIC:
-            try:
-                return float(raw)
-            except ValueError as e:
-                raise ValueError("该列是数值列，请输入数字或留空") from e
-        if kind == KIND_DATETIME:
-            value = pd.to_datetime(raw, errors="coerce")
-            if pd.isna(value):
-                raise ValueError("该列是时间列，请输入 2023-01-01 这类日期")
-            return value
-        if kind == KIND_BOOLEAN:
-            low = raw.lower()
-            if low in {"1", "true", "是", "yes", "y", "真"}:
-                return True
-            if low in {"0", "false", "否", "no", "n", "假"}:
-                return False
-            raise ValueError("布尔列请输入 1/0 或 是/否")
-        return raw
-
     def _on_preview_edit(self, item):
         """预览表里改一个单元格 → 写回 Dataset，并更新该列的缺失/取值数。"""
         if self._filling_preview or self.ds is None:
@@ -238,21 +202,14 @@ class OverviewTab(BaseTab):
         index = self._preview_index[row]
         old = self.ds.df.at[index, name]
         try:
-            value = self._parse_cell(item.text(), name)
-        except ValueError as e:
+            _, value = edit_core.write_cell(self.ds, index, name, item.text())
+        except (ValueError, TypeError) as e:
             self._filling_preview = True
             item.setText(_cell_text(old, raw=True))
             self._filling_preview = False
             self.explain.emit(f"<span style='color:#b91c1c'>无法修改：{e}</span>")
             return
 
-        self.ds.df.at[index, name] = value
-        self.ds.touch()
-        info = self.ds.info(name)
-        s = self.ds.df[name]
-        info.missing = int(s.isna().sum())
-        info.missing_ratio = info.missing / max(len(self.ds.df), 1)
-        info.distinct = int(s.nunique(dropna=True))
         self._filling_preview = True
         item.setText(_cell_text(value, raw=True))
         self._filling_preview = False
@@ -587,6 +544,10 @@ class ComparatorTab(BaseTab):
 
 # ================= 4. 回归建模 =================
 class ModelerTab(BaseTab):
+    """回归建模页。`searched` 在每次搜索完成后发出，供主窗口写分析日志。"""
+
+    searched = Signal(str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         root = QVBoxLayout(self)
@@ -859,6 +820,7 @@ class ModelerTab(BaseTab):
             + ("<br>排序依据交叉验证 AUC 与伪 R²；AIC/BIC 用于在拟合度与复杂度之间取舍。" if is_logit else
                "<br>排序综合原始尺度 R²、交叉验证 R²、残差正态性与参数个数；对数/幂模型已做 smearing 校正，R² 可与线性模型直接比较。")
         )
+        self.searched.emit(f"y={y}，{len(results)} 个方程" + (f"，最优：{best.equation}" if best else ""))
 
     def _show_model(self, row, *_):
         if not self.results or row < 0 or row >= len(self.results):

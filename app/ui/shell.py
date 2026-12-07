@@ -11,6 +11,7 @@ from io import BytesIO
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -32,11 +33,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import history as history_mod
 from ..core import io as dsio
 from ..core import project as prj
 from .clean_dialog import CleanDialog
+from .edit_dialog import EditTableDialog
 from .filter_dialog import FilterDialog
-from .tabs import ComparatorTab, ModelerTab, ObserverTab, OverviewTab
+from .tabs import ComparatorTab, ModelerTab, ObserverTab, OverviewTab, fill_table
 from .tvm_tab import TvmTab
 
 STYLE = """
@@ -96,6 +99,7 @@ class MainWindow(QMainWindow):
         self.resize(1420, 880)
         self.ds = None
         self._dark = False
+        self.history = history_mod.History()
 
         tb = QToolBar()
         tb.setMovable(False)
@@ -109,6 +113,7 @@ class MainWindow(QMainWindow):
             ("载入演示数据", self.load_demo),
         ])
         self._add_tool_menu(tb, "数据处理", [
+            ("全表编辑…", self.edit_data),
             ("数据清洗…", self.clean_data),
             ("按条件筛选行…", self.filter_rows),
             ("时序派生列…", self.derive_columns),
@@ -141,7 +146,7 @@ class MainWindow(QMainWindow):
         ]:
             w.explain.connect(self.set_explain)
             self.tabs.addTab(w, name)
-        self.overview.changed.connect(self._on_data_edited)
+        self.overview.changed.connect(self._on_preview_edited)
 
         container = QWidget()
         lay = QVBoxLayout(container)
@@ -171,17 +176,21 @@ class MainWindow(QMainWindow):
         dock.setMinimumWidth(210)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
 
-        # 右侧结论面板
+        # 右侧：分析结论 + 操作历史
         self.explain_view = QTextBrowser()
         self.explain_view.setObjectName("Explain")
         self.explain_view.setOpenExternalLinks(False)
+        self.history_table = QTableWidget()
+        self.history_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.history_table.verticalHeader().hide()
+        self.history_table.horizontalHeader().setStretchLastSection(True)
+        self.side_tabs = QTabWidget()
+        self.side_tabs.addTab(self.explain_view, "分析结论")
+        self.side_tabs.addTab(self.history_table, "操作历史")
         rd = QWidget()
         rl = QVBoxLayout(rd)
         rl.setContentsMargins(6, 10, 10, 10)
-        t = QLabel("分析结论")
-        t.setFont(QFont("", 11, QFont.Bold))
-        rl.addWidget(t)
-        rl.addWidget(self.explain_view, 1)
+        rl.addWidget(self.side_tabs, 1)
         dock2 = QDockWidget("说明", self)
         dock2.setWidget(rd)
         dock2.setFeatures(QDockWidget.DockWidgetMovable)
@@ -191,6 +200,26 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("就绪")
         self.setStyleSheet(STYLE)
         self.set_explain("欢迎使用 DataLens。第一步：打开你的数据文件，或点「载入演示数据」体验完整流程。")
+        self.modeler.searched.connect(lambda detail: self._log("回归搜索", detail))
+        self._refresh_history()
+
+    # ---------- 操作历史 ----------
+    def _log(self, action: str, detail: str = ""):
+        self.history.add(action, detail)
+        self._refresh_history()
+
+    def _refresh_history(self):
+        fill_table(self.history_table, self.history.to_dataframe(), raw=True)
+
+    def edit_data(self):
+        if self.ds is None:
+            self.statusBar().showMessage("请先加载数据")
+            return
+        dlg = EditTableDialog(self.ds, self)
+        dlg.exec()
+        if dlg.model.edit_count:
+            self._on_data_edited()
+            self._log("全表编辑", f"修改 {dlg.model.edit_count} 个单元格")
 
     # ---------- 数据 ----------
     def _file_dialog(self, start: str) -> QFileDialog:
@@ -241,6 +270,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() == QDialog.Accepted and dlg.result_ds is not None:
             notes = "；".join(dlg.result_ds.warnings[-2:])
             self._apply_dataset(dlg.result_ds, f"数据清洗完成：{notes}", keep_tab=True)
+            self._log("数据清洗", f"{dlg.result_ds.shape_text}；{notes}")
 
     def _var_menu(self, pos):
         if self.ds is None:
@@ -290,6 +320,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"「{name}」已经是该类型")
             return
         self._apply_dataset(self.ds, "；".join(notes), keep_tab=True)
+        self._log("列类型", "；".join(notes))
 
     def _use_variable(self, item):
         """双击左栏变量：填入当前页最相关的变量框（多列对比模式改为勾选）。"""
@@ -345,6 +376,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() == QDialog.Accepted and dlg.result_ds is not None:
             notes = "；".join(dlg.result_ds.warnings[-2:])
             self._apply_dataset(dlg.result_ds, f"筛选完成：{notes}", keep_tab=True)
+            self._log("条件筛选", f"{dlg.result_ds.shape_text}；{notes}")
 
     def save_project(self, path: str | None = None):
         if self.ds is None:
@@ -369,6 +401,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"项目保存失败：{e}")
             return
         self.statusBar().showMessage(f"项目已保存：{path}")
+        self._log("保存项目", os.path.basename(path))
 
     def open_project(self, path: str | None = None):
         if path is None:
@@ -388,6 +421,7 @@ class MainWindow(QMainWindow):
             return
         self._apply_dataset(ds, f"已打开项目：{os.path.basename(path)}")
         self._restore_state(state)
+        self._log("打开项目", os.path.basename(path))
 
     def _project_state(self) -> dict:
         return {
@@ -418,6 +452,7 @@ class MainWindow(QMainWindow):
                 "top": self.modeler.top.value(),
             },
             "tvm": {"sub": self.tvm.sub.currentIndex()},
+            "history": self.history.to_dict(),
         }
 
     @staticmethod
@@ -478,10 +513,17 @@ class MainWindow(QMainWindow):
         tvm = state.get("tvm") or {}
         if tvm.get("sub") is not None:
             self.tvm.sub.setCurrentIndex(int(tvm["sub"]))
+        if state.get("history") is not None:
+            self.history = history_mod.History.from_dict(state["history"])
+            self._refresh_history()
         tab = int(state.get("tab", 0))
         if 0 <= tab < self.tabs.count():
             self.tabs.setCurrentIndex(tab)
         self.set_explain("项目已恢复。回归方程需要点「生成关系方程」重新计算。")
+
+    def _on_preview_edited(self):
+        self._on_data_edited()
+        self._log("编辑单元格", "数据预览（前 200 行）")
 
     def _on_data_edited(self):
         if self.ds is None:
@@ -499,6 +541,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"加载失败：{e}")
             return
         self._apply_dataset(ds)
+        self._log("合并目录", f"{os.path.basename(folder)} · {ds.shape_text}")
 
     def derive_columns(self):
         """时序派生：把价格水平转成收益率/差分/滞后，供时间序列建模使用。"""
@@ -559,6 +602,7 @@ class MainWindow(QMainWindow):
                 return False
             self._apply_dataset(new)
             self.statusBar().showMessage(f"已新增 {new.df.shape[1] - before} 个派生列")
+            self._log("时序派生", f"新增 {new.df.shape[1] - before} 个派生列")
             return True
 
         dlg._derive_apply = apply_cb  # 供自检脚本直接触发，无需人工点击
@@ -574,6 +618,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"加载失败：{e}")
             return
         self._apply_dataset(ds)
+        self._log("加载数据", f"{os.path.basename(path)} · {ds.shape_text}")
 
     def _apply_dataset(self, ds, status: str | None = None, keep_tab: bool = False):
         current_tab = self.tabs.currentIndex()
@@ -677,6 +722,7 @@ class MainWindow(QMainWindow):
                 fig.savefig(p, dpi=170)
                 saved.append(p)
         self.statusBar().showMessage(f"已导出 {len(saved)} 张图到 {out}")
+        self._log("导出图表", f"{len(saved)} 张")
         QDesktopServices.openUrl(QUrl.fromLocalFile(out))
 
     # ---------- 分析报告 ----------
@@ -724,6 +770,7 @@ class MainWindow(QMainWindow):
             ("描述统计与异常值", self._table_html(self.observer.stat_table) + self._table_html(self.observer.out_table)),
             ("对比分析", f"<p>{htmllib.escape(plain_explain)}</p>" + self._table_html(self.comparator.table)),
             ("回归方程与参数", self._table_html(self.modeler.eq_table) + self._table_html(self.modeler.param_table)),
+            ("操作记录", self._table_html(self.history_table)),
         ]
         body = "".join(f"<section><h2>{title}</h2>{content}</section>" for title, content in sections)
 
@@ -784,6 +831,7 @@ figure {{ margin: 12px 0; }} img {{ max-width: 100%; border: 1px solid #e5e7eb; 
             self.statusBar().showMessage(f"报告保存失败：{e}")
             return
         self.statusBar().showMessage(f"报告已保存：{path}")
+        self._log("导出报告", os.path.basename(path))
 
     def export_pdf(self, path: str | None = None):
         """把同一份报告用 Qt 的打印引擎输出为 PDF（图片先落临时目录，避免 data URI 不认）。"""
@@ -844,6 +892,7 @@ figure {{ margin: 12px 0; }} img {{ max-width: 100%; border: 1px solid #e5e7eb; 
             self.statusBar().showMessage("PDF 导出失败：文件没有生成")
             return
         self.statusBar().showMessage(f"PDF 已保存：{path}")
+        self._log("导出 PDF", os.path.basename(path))
 
     def toggle_theme(self):
         self._dark = not self._dark

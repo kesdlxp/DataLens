@@ -102,6 +102,8 @@ def main() -> int:
     check("5 界面", "导出 PDF", _pdf_check)
     check("5 界面", "后台线程搜索", _async_search)
     check("5 界面", "可编辑数据预览", _edit_check)
+    check("5 界面", "全表编辑与撤销", _full_edit_check)
+    check("5 界面", "操作历史", _history_check)
     check("5 界面", "深色主题切换", lambda: _theme_check())
 
     # ---------- 要求 7：独立软件 ----------
@@ -510,6 +512,56 @@ def _edit_check():
     if abs(float(win.ds.df.iloc[0]["销售额"]) - 999.5) > 1e-9:
         raise AssertionError("非法输入没有回退")
     return "写入生效、缓存失效，非法值被拒绝并回退"
+
+
+def _full_edit_check():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.edit_dialog import EditTableDialog
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    ds = dsio.load_dataset(os.path.join(ROOT, "data", "demo_sales.csv"))
+    dlg = EditTableDialog(ds)
+    model = dlg.model
+    col = ds.df.columns.get_loc("销售额")
+    old = ds.df.iloc[500]["销售额"]
+    if not model.setData(model.index(500, col), "777.7"):
+        raise AssertionError("全表编辑写入被拒绝")
+    if abs(float(ds.df.iloc[500]["销售额"]) - 777.7) > 1e-9:
+        raise AssertionError("全表编辑没有写回 Dataset")
+    model.undo()
+    if abs(float(ds.df.iloc[500]["销售额"]) - float(old)) > 1e-9:
+        raise AssertionError("撤销没有恢复原值")
+    model.redo()
+    if abs(float(ds.df.iloc[500]["销售额"]) - 777.7) > 1e-9:
+        raise AssertionError("重做没有恢复修改")
+    if model.setData(model.index(500, col), "abc"):
+        raise AssertionError("非法输入不应写入")
+    if abs(float(ds.df.iloc[500]["销售额"]) - 777.7) > 1e-9:
+        raise AssertionError("非法输入改变了数据")
+    app.processEvents()
+    return "写入/撤销/重做/非法拒绝全部正常"
+
+
+def _history_check():
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.shell import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow()
+    win.load_path(os.path.join(ROOT, "data", "demo_sales.csv"))
+    app.processEvents()
+    if not win.history.entries:
+        raise AssertionError("加载数据后没有生成操作历史")
+    win._log("自检", "写入一条测试记录")
+    if win.history_table.rowCount() == 0:
+        raise AssertionError("历史表没有显示记录")
+    if win.history_table.item(0, 1).text() != "自检":
+        raise AssertionError("历史表不是最新记录在最上面")
+    if "操作记录" not in win._report_html():
+        raise AssertionError("报告里没有操作记录小节")
+    return f"{len(win.history.entries)} 条记录，最近：自检"
 
 
 def _theme_check():
