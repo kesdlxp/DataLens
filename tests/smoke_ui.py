@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MPLBACKEND", "agg")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from app.core import io as dsio  # noqa: E402
@@ -34,6 +35,15 @@ def main() -> int:
         problems.append("数据预览表为空")
     if win.overview.preview_plot.canvas is not None:
         problems.append("初始状态不应已有画布")
+    # 双击左侧变量应填入当前页第一个变量框
+    win.tabs.setCurrentIndex(1)
+    for i in range(win.var_list.count()):
+        item = win.var_list.item(i)
+        if item.data(Qt.UserRole) == "销售额":
+            win._use_variable(item)
+            break
+    if win.observer.col.currentText() != "销售额":
+        problems.append(f"双击变量没有填入观察页：{win.observer.col.currentText()}")
 
     problems = []
 

@@ -13,6 +13,7 @@ sys.path.insert(0, ROOT)
 
 import pandas as pd  # noqa: E402
 
+from app.core import clean as cl  # noqa: E402
 from app.core import derive as dv  # noqa: E402
 from app.core import io as dsio  # noqa: E402
 from app.core import models as mdl  # noqa: E402
@@ -49,6 +50,9 @@ def main() -> int:
     check("1 加载", "JSON 读写", lambda: _json_roundtrip(demo))
     check("1 加载", "标识列/泄漏列识别", lambda: f"排除 {len(credit.suspect_cols)} 列")
     check("1 加载", "混用日期格式", lambda: f"缺失 {ashare.info('日期').missing}")
+    check("1 加载", "数据清洗", lambda: _clean_core(demo))
+    check("1 加载", "清洗对话框", lambda: _clean_dialog(demo))
+    check("1 加载", "列类型手动覆盖", lambda: _type_override(demo))
 
     # ---------- 要求 2：变化 / 范围 / 异常 ----------
     check("2 变化", "时间轴趋势+滑动带", lambda: f"{len(st.rolling(ashare, '涨跌幅(%)', 20))} 行")
@@ -190,6 +194,59 @@ def _categorical_only(demo):
     if not cr.empty:
         raise AssertionError("纯类别自变量不应产生 Pearson 相关行")
     return "空相关表带列名，未抛 KeyError"
+
+
+def _clean_core(demo):
+    if cl.missing_table(demo).empty:
+        raise AssertionError("演示数据没有缺失列，无法验证清洗")
+    filled = cl.clean_dataset(demo, cl.CleanOptions(numeric_fill="mean", category_fill="mode"))
+    if int(filled.df.isna().sum().sum()) != 0:
+        raise AssertionError("均值/众数填补后仍有缺失")
+    dropped = cl.clean_dataset(demo, cl.CleanOptions(drop_rows_in=["客单价"]))
+    if len(dropped.df) >= len(demo.df):
+        raise AssertionError("按列删除缺失行没有生效")
+    narrow = cl.clean_dataset(demo, cl.CleanOptions(drop_columns_over=0.0))
+    if narrow.df.shape[1] >= demo.df.shape[1]:
+        raise AssertionError("按缺失率删除列没有生效")
+    return f"填补后 0 缺失；删行 {len(demo.df)}→{len(dropped.df)}；删列 {demo.df.shape[1]}→{narrow.df.shape[1]}"
+
+
+def _clean_dialog(demo):
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.clean_dialog import CleanDialog
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    dlg = CleanDialog(demo)
+    dlg.num_fill.setCurrentIndex(1)  # 均值
+    dlg.drop_rows.setChecked(True)
+    built = dlg._build()
+    app.processEvents()
+    if int(built.df.isna().sum().sum()) != 0:
+        raise AssertionError("清洗对话框应用后仍有缺失")
+    if "应用后预计" not in dlg.preview.text():
+        raise AssertionError("清洗对话框没有生成预览")
+    return f"应用后 {built.df.shape[0]:,} 行 × {built.df.shape[1]} 列，无缺失"
+
+
+def _type_override(demo):
+    ds = dsio.load_dataset(os.path.join(ROOT, "data", "demo_sales.csv"))
+    ds.set_kind("访客数", "category")
+    if "访客数" in ds.numeric_cols:
+        raise AssertionError("改成类别后仍出现在数值列里")
+    ds.set_kind("访客数", "numeric")
+    if "访客数" not in ds.numeric_cols:
+        raise AssertionError("改回数值后不在数值列里")
+    ds.set_kind("促销", "boolean")
+    if ds.info("促销").kind != "boolean":
+        raise AssertionError("0/1 列没有改成布尔")
+    try:
+        ds.set_kind("日期", "numeric")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("时间列应拒绝直接改为数值")
+    return "数值↔类别、类别→布尔正常；时间→数值被拦截"
 
 
 def _excel_roundtrip(ds):

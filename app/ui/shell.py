@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QTableWidget,
     QTabWidget,
     QTextBrowser,
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import io as dsio
+from .clean_dialog import CleanDialog
 from .tabs import ComparatorTab, ModelerTab, ObserverTab, OverviewTab
 from .tvm_tab import TvmTab
 
@@ -98,6 +100,7 @@ class MainWindow(QMainWindow):
             ("打开数据…", self.open_file, "单个 CSV / Excel / JSON 文件"),
             ("打开文件夹…", self.open_folder, "同结构的多个文件，如按股票分文件的日线数据"),
             ("载入演示数据", self.load_demo, ""),
+            ("数据清洗…", self.clean_data, "缺失值填补 / 按缺失率删列 / 删含缺失的行"),
             ("时序派生列…", self.derive_columns, "生成收益率 / 差分 / 滞后项"),
         ]:
             act = QAction(text, self)
@@ -143,6 +146,9 @@ class MainWindow(QMainWindow):
 
         # 左侧变量树
         self.var_list = QListWidget()
+        self.var_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.var_list.customContextMenuRequested.connect(self._var_menu)
+        self.var_list.itemDoubleClicked.connect(self._use_variable)
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(10, 10, 6, 10)
@@ -150,7 +156,7 @@ class MainWindow(QMainWindow):
         head.setFont(QFont("", 11, QFont.Bold))
         ll.addWidget(head)
         ll.addWidget(self.var_list, 1)
-        self.hint_lbl = QLabel("列类型由程序自动推断，未写死任何列名。\n\n双击列名可把它填入当前页的第一个选择框。")
+        self.hint_lbl = QLabel("列类型由程序自动推断，未写死任何列名。\n\n双击列名填入当前页的第一个变量框；右键列名可把它改为数值/类别/时间等类型。")
         self.hint_lbl.setProperty("role", "muted")
         self.hint_lbl.setWordWrap(True)
         ll.addWidget(self.hint_lbl)
@@ -220,6 +226,98 @@ class MainWindow(QMainWindow):
         if not os.path.exists(path):
             dsio.make_demo_dataset(path)
         self.load_path(path)
+
+    # ---------- 清洗与列类型 ----------
+    def clean_data(self):
+        if self.ds is None:
+            self.statusBar().showMessage("请先加载数据")
+            return
+        dlg = CleanDialog(self.ds, self)
+        if dlg.exec() == QDialog.Accepted and dlg.result_ds is not None:
+            notes = "；".join(dlg.result_ds.warnings[-2:])
+            self._apply_dataset(dlg.result_ds, f"数据清洗完成：{notes}", keep_tab=True)
+
+    def _var_menu(self, pos):
+        if self.ds is None:
+            return
+        item = self.var_list.itemAt(pos)
+        name = item.data(Qt.UserRole) if item is not None else None
+        if not name:
+            return
+        current = self.ds.info(name).kind
+        menu = QMenu(self)
+        sub = menu.addMenu(f"把「{name}」当作…")
+        actions = {}
+        for kind in (
+            dsio.KIND_NUMERIC,
+            dsio.KIND_CATEGORY,
+            dsio.KIND_DATETIME,
+            dsio.KIND_BOOLEAN,
+            dsio.KIND_TEXT,
+            dsio.KIND_IDENTIFIER,
+        ):
+            label = "标识列" if kind == dsio.KIND_IDENTIFIER else f"{dsio.KIND_LABEL[kind]}变量"
+            act = sub.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(kind == current)
+            actions[act] = kind
+        sub.addSeparator()
+        act_reload = sub.addAction("重新加载以恢复自动推断")
+        chosen = menu.exec(self.var_list.mapToGlobal(pos))
+        if chosen is act_reload:
+            path = self.ds.source
+            if os.path.isfile(path):
+                self.load_path(path)
+            else:
+                self.statusBar().showMessage("当前数据不是单个文件（或已被清洗），请重新打开原始文件以恢复推断")
+            return
+        kind = actions.get(chosen)
+        if kind:
+            self._change_kind(name, kind)
+
+    def _change_kind(self, name: str, kind: str):
+        try:
+            notes = self.ds.set_kind(name, kind)
+        except Exception as e:
+            self.statusBar().showMessage(f"类型转换失败：{e}")
+            return
+        if not notes:
+            self.statusBar().showMessage(f"「{name}」已经是该类型")
+            return
+        self._apply_dataset(self.ds, "；".join(notes), keep_tab=True)
+
+    def _use_variable(self, item):
+        """双击左栏变量：填入当前页最相关的变量框（多列对比模式改为勾选）。"""
+        if self.ds is None or item is None:
+            return
+        name = item.data(Qt.UserRole)
+        if not name:
+            return
+        idx = self.tabs.currentIndex()
+        if idx == 2 and self.comparator._mode() == "columns":
+            chosen = self.comparator.colsel.selected()
+            if name not in chosen:
+                chosen.append(name)
+                self.comparator.colsel.set_checked(chosen)
+            self.statusBar().showMessage(f"已在多列对比中勾选「{name}」")
+            return
+        combo = None
+        if idx == 1:
+            combo = self.observer.col
+        elif idx == 2:
+            combo = self.comparator.ycol if self.comparator._mode() == "group" else self.comparator.ycol2
+        elif idx == 3:
+            combo = self.modeler.y
+        elif idx == 4:
+            combo = self.tvm.p_col
+        if combo is None:
+            self.statusBar().showMessage("当前页没有可填入的变量框")
+            return
+        if combo.findText(str(name)) < 0:
+            self.statusBar().showMessage(f"「{name}」的类型不适合当前页的变量框")
+            return
+        combo.setCurrentText(str(name))
+        self.statusBar().showMessage(f"已把「{name}」填入当前页")
 
     def load_folder_path(self, folder: str, max_files: int = 300):
         self.statusBar().showMessage(f"正在合并 {folder} 下的文件…")
@@ -306,15 +404,16 @@ class MainWindow(QMainWindow):
             return
         self._apply_dataset(ds)
 
-    def _apply_dataset(self, ds):
+    def _apply_dataset(self, ds, status: str | None = None, keep_tab: bool = False):
+        current_tab = self.tabs.currentIndex()
         self.ds = ds
         self.path_label.setText(f"{os.path.basename(ds.source.rstrip('/'))} · {ds.shape_text}")
-        self.statusBar().showMessage(f"已加载 {ds.source}")
+        self.statusBar().showMessage(status or f"已加载 {ds.source}")
         self.refresh_var_tree()
         for tab in (self.overview, self.observer, self.comparator, self.modeler):
             tab.set_dataset(ds)
         self.tvm.set_dataset(ds)
-        self.tabs.setCurrentIndex(0)
+        self.tabs.setCurrentIndex(current_tab if keep_tab and 0 <= current_tab < self.tabs.count() else 0)
         if ds.warnings:
             self.set_explain("<b>加载提示</b><br>" + "<br>".join("· " + w for w in ds.warnings))
 
@@ -355,6 +454,7 @@ class MainWindow(QMainWindow):
             self.var_list.addItem(head)
             for c in flagged:
                 it = QListWidgetItem(f"{c.name[:26]}   ⚠")
+                it.setData(Qt.UserRole, c.name)
                 it.setToolTip(c.suspect)
                 it.setForeground(QColor("#b45309"))
                 self.var_list.addItem(it)

@@ -32,6 +32,9 @@ KIND_LABEL = {
     KIND_IDENTIFIER: "标识",
 }
 
+_TRUE_TOKENS = {"1", "true", "是", "yes", "y", "t", "真"}
+_FALSE_TOKENS = {"0", "false", "否", "no", "n", "f", "假"}
+
 # 名称里出现这些词的数值列，几乎一定是由标签派生出来的（如朴素贝叶斯后验概率、
 # 模型预测值），进回归会造成标签泄漏，默认标红提示并排除出模型池。
 LEAK_HINTS = ("naive_bayes", "predicted", "prediction", "predict_", "prob", "概率", "预测")
@@ -137,10 +140,68 @@ class Dataset:
                     "取值数": c.distinct,
                     "范围": rng,
                     "集中趋势": central,
-                    "备注": c.suspect,
+                    "备注": "；".join(x for x in (c.suspect, c.description) if x),
                 }
             )
         return pd.DataFrame(rows)
+
+    def set_kind(self, name: str, kind: str) -> list[str]:
+        """手动覆盖某列的分析类型，返回给界面显示的提示。
+
+        只做类型转换与元信息更新，不增删行；转换后整列为空时抛 ValueError，
+        让界面提示"这列转不了"而不是悄悄变成一列空值。
+        """
+        if kind not in KIND_LABEL:
+            raise ValueError(f"未知的列类型：{kind}")
+        info = self.info(name)
+        if info.kind == kind:
+            return []
+        s = self.df[name]
+        notes: list[str] = []
+
+        if kind == KIND_NUMERIC:
+            if pd.api.types.is_datetime64_any_dtype(s):
+                raise ValueError("时间列不能直接改为数值；如需按时间建模，请先生成时序派生列")
+            try:
+                converted = pd.to_numeric(s, errors="coerce")
+            except (TypeError, ValueError) as e:
+                raise ValueError("这一列不能直接改为数值（时间列请先做派生或外部转换）") from e
+            lost = int(converted.isna().sum() - s.isna().sum())
+            if converted.notna().sum() == 0 and s.notna().sum() > 0:
+                raise ValueError("这一列没有能转换成数值的内容")
+            if lost > 0:
+                notes.append(f"{lost} 个无法解析的值已置为缺失")
+            self.df[name] = converted
+        elif kind == KIND_DATETIME:
+            converted = to_datetime_robust(s)
+            lost = int(converted.isna().sum() - s.isna().sum())
+            if converted.notna().sum() == 0 and s.notna().sum() > 0:
+                raise ValueError("这一列没有能转换成日期的内容")
+            if lost > 0:
+                notes.append(f"{lost} 个无法解析的值已置为缺失")
+            self.df[name] = converted
+        elif kind == KIND_BOOLEAN:
+            self.df[name] = _to_bool_series(s, notes)
+        else:  # category / text / identifier 都按字符串处理
+            self.df[name] = _as_clean_str(s)
+
+        new = self.df[name]
+        info.kind = kind
+        info.missing = int(new.isna().sum())
+        info.missing_ratio = info.missing / max(len(self.df), 1)
+        info.distinct = int(new.nunique(dropna=True))
+        info.original_dtype = str(new.dtype)
+        info.description = f"手动设为{KIND_LABEL[kind]}"
+        # 用户手动指定后不再按"编号/主键"自动排除，但标签泄漏的警告保留
+        info.suspect = ""
+        if any(h in name.lower() for h in LEAK_HINTS):
+            info.suspect = "由标签派生的概率/预测列，进回归会造成标签泄漏"
+        if self.index_col == name and kind != KIND_DATETIME:
+            self.index_col = None
+        if self.group_col == name and kind not in (KIND_CATEGORY, KIND_BOOLEAN, KIND_TEXT):
+            self.group_col = None
+        notes.append(f"「{name}」已改为{KIND_LABEL[kind]}")
+        return notes
 
 
 def _fmt(v) -> str:
@@ -228,6 +289,23 @@ def _read_table(path: str) -> pd.DataFrame:
 def _as_clean_str(s: pd.Series) -> pd.Series:
     """类别/文本列统一成可读字符串，并把字面量缺失标记还原成真正的缺失值。"""
     return s.astype(str).replace({"nan": pd.NA, "None": pd.NA, "<NA>": pd.NA})
+
+
+def _to_bool_series(s: pd.Series, notes: list[str]) -> pd.Series:
+    """把 1/0、是/否、true/false 等常见写法转成可空布尔列。"""
+    if pd.api.types.is_bool_dtype(s):
+        return s.astype("boolean")
+    if pd.api.types.is_numeric_dtype(s):
+        mapped = s.map(lambda v: True if v == 1 else False if v == 0 else pd.NA)
+    else:
+        text = s.astype(str).str.strip().str.lower()
+        mapped = text.map(lambda v: True if v in _TRUE_TOKENS else False if v in _FALSE_TOKENS else pd.NA)
+    unknown = int((mapped.isna() & s.notna()).sum())
+    if mapped.notna().sum() == 0 and s.notna().sum() > 0:
+        raise ValueError("这一列没有能识别的真假值（支持 1/0、是/否、true/false）")
+    if unknown:
+        notes.append(f"{unknown} 个无法识别的值已置为缺失")
+    return mapped.astype("boolean")
 
 
 def _infer_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[ColumnInfo], list[str]]:

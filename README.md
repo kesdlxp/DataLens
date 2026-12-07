@@ -12,7 +12,7 @@ python3 run_data_lens.py 你的数据.csv     # 直接带数据启动
 python3 run_data_lens.py 某个数据目录      # 多文件合并（如上证A股日线文件夹）
 ```
 
-Windows 上把 `python3` 换成 `python` 即可。工具栏：打开数据 / 打开文件夹 / 载入演示数据 / 时序派生列 / 导出图表 / 深色浅色。
+Windows 上把 `python3` 换成 `python` 即可。工具栏：打开数据 / 打开文件夹 / 载入演示数据 / 数据清洗 / 时序派生列 / 导出图表 / 导出报告 / 深色浅色。
 
 ## 一键启动（Windows）
 
@@ -36,7 +36,7 @@ python3 tests/smoke_real.py    # 用 data/samples 的两份真实数据走一遍
 python3 tests/smoke_dialogs.py # 驱动真实的文件/目录选择框：选中、确定、取消、空目录
 python3 tests/smoke_tvm.py     # 货币时间价值内核，逐条用课件口径手算值断言
 python3 tests/smoke_tvm_ui.py  # 页签⑤四个子面板的界面自检
-python3 tests/audit_features.py # 按作业七条要求逐项体检（41 项）
+python3 tests/audit_features.py # 按作业七条要求逐项体检（44 项）
 python3 -m pyflakes app        # 静态检查：未使用的导入/变量（pip install pyflakes）
 ```
 
@@ -60,7 +60,7 @@ Windows 得到 `dist/DataLens/DataLens.exe`，macOS 得到 `dist/DataLens/DataLe
 
 | 要求 | 位置 | 说明 |
 |---|---|---|
-| 1 加载数据 | `app/core/io.py` | 多编码嗅探（UTF-8 / GBK）、列类型自动推断、缺失值统计、数据字典；**原始数据预览**（前 200 行，只读）；**目录级多文件合并**（文件名进分组列）；自动识别标识列（客户id）与疑似泄漏列（贝叶斯后验概率）并排除出模型池；混用日期格式安全解析 |
+| 1 加载数据 | `app/core/io.py` | 多编码嗅探（UTF-8 / GBK）、列类型自动推断、缺失值统计、数据字典；**原始数据预览**（前 200 行，只读）；**数据清洗**（填补均值/中位数/众数/固定值、按缺失率删列、按列删含缺失行）；**右键变量树手动改列类型**（数值/类别/时间/布尔/文本/标识）；**目录级多文件合并**（文件名进分组列）；自动识别标识列（客户id）与疑似泄漏列（贝叶斯后验概率）并排除出模型池；混用日期格式安全解析 |
 | 2 变化 / 范围 / 异常 | 页签② `app/core/stats.py` | 滑动均值带、百分位剖面、箱线 / 小提琴；3σ、IQR、MAD、IsolationForest 四种判据可切换并联动高亮 |
 | 3 对比分析 | 页签③ | 分组对比（含 t / Mann-Whitney / ANOVA / Kruskal 检验 + **Cohen's d / η² 效应量 + Tukey / Bonferroni 事后两两比较**）、多列归一化对比、时间段环比 / 同比 |
 | 4 回归与关系方程 | 页签④ `app/core/models.py` | 连续因变量：7 个模型族 × 任意自变量组合 + 二元/多元 + 逐步回归，输出 R² / 调整R² / 交叉验证R² / RMSE / AIC / BIC 与残差诊断（Q-Q、DW、Breusch-Pagan、VIF）。二分类因变量自动切 Logistic（Newton-Raphson），输出伪R²、AUC、KS、混淆矩阵、优势比森林图。类别自变量自动独热编码。**自动剔除与因变量近乎等价的"重复标签/派生列"**，避免 AUC=1 的假完美结果 |
