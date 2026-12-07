@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -59,10 +59,13 @@ class ColumnCombo(QComboBox):
 class MultiColumnList(QWidget):
     """可勾选的多列选择器（用于自变量组合）。"""
 
+    changed = Signal()
+
     def __init__(self, kinds: tuple[str, ...] = (KIND_NUMERIC,), parent: QWidget | None = None):
         super().__init__(parent)
         self.kinds = kinds
         self._list = ColumnList()
+        self._list.changed.connect(self.changed)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._list)
@@ -102,6 +105,8 @@ class ColumnList(QWidget):
     才切换状态，点文字没反应，用户会以为"点不了"；QCheckBox 点整行标签都能勾选。
     """
 
+    changed = Signal()
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._checks: list[QCheckBox] = []
@@ -129,6 +134,7 @@ class ColumnList(QWidget):
         check.setChecked(checked)
         check.setToolTip(text)
         check.setCursor(Qt.PointingHandCursor)
+        check.toggled.connect(lambda _checked=False: self.changed.emit())
         self._checks.append(check)
         # 末尾有一个 stretch，插在它前面，避免复选行被拉高
         self._box.insertWidget(self._box.count() - 1, check)

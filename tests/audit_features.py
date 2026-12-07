@@ -690,13 +690,17 @@ def _row_click_check():
     win.show()
     app.processEvents()
     items = win.modeler.vars._list.checkboxes()
+    if not win.modeler.vars.selected():
+        raise AssertionError("加载数据后没有默认勾选任何变量")
+    if "已选" not in win.modeler.sel_count.text():
+        raise AssertionError("没有显示已选变量计数")
     check = items[0]
     check.setChecked(False)
     QTest.mouseClick(check, Qt.LeftButton, pos=check.rect().center())
     app.processEvents()
     if not check.isChecked():
         raise AssertionError("点击整行空白处没有勾选变量")
-    return "点击整行任意位置即可勾选/取消"
+    return "默认勾选、已选计数、整行点击均正常"
 
 
 def _theme_check():

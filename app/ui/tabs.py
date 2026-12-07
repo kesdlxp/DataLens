@@ -632,7 +632,10 @@ class ModelerTab(BaseTab):
         # 第一栏：自变量池
         pool = Card("自变量池（可含类别列）")
         self.vars = MultiColumnList((KIND_NUMERIC, KIND_CATEGORY, KIND_BOOLEAN))
+        self.sel_count = HLabel("已选 0 / 0 个变量")
+        pool.add(self.sel_count)
         pool.add(self.vars)
+        self.vars.changed.connect(self._update_sel_count)
         prow = QHBoxLayout()
         b1 = QPushButton("全选")
         b2 = QPushButton("清空")
@@ -708,13 +711,27 @@ class ModelerTab(BaseTab):
         first = targets[0] if targets else None
         self.y.load_specific(self.ds, targets, prefer=first)
         self.vars.load(self.ds, exclude=first)
-        # 默认勾选相关度最高的几个自变量
-        if first and self.ds.info(first).is_numeric:
-            try:
-                cr = mdl.correlations_for(self.ds, first, [c for c in self.ds.numeric_cols if c != first])
-                self._precheck(cr["自变量"].head(4).tolist())
-            except Exception:
-                pass
+        self._auto_check(first)
+
+    def _update_sel_count(self):
+        total = len(self.vars._list.checkboxes())
+        self.sel_count.setText(f"已选 {len(self.vars.selected())} / {total} 个变量")
+
+    def _auto_check(self, y: str | None):
+        """默认勾选与因变量相关度最高的几个数值列；算不出来就取前 4 个数值列。"""
+        if not y or self.ds is None:
+            return
+        numeric = [c for c in self.ds.numeric_cols if c != y and c in self.ds.model_pool]
+        names: list[str] = []
+        try:
+            cr = mdl.correlations_for(self.ds, y, numeric)
+            if not cr.empty:
+                names = cr["自变量"].head(4).tolist()
+        except Exception:
+            names = []
+        if not names:
+            names = numeric[:4]
+        self.vars.set_checked(names)
 
     def _precheck(self, names: list[str]):
         self.vars.set_checked(names)
@@ -730,6 +747,7 @@ class ModelerTab(BaseTab):
     def _on_target_changed(self):
         self._search_token += 1
         self.vars.load(self.ds, exclude=self.y.currentText())
+        self._auto_check(self.y.currentText())
         self._clear_results()
         if self.ds is not None:
             self.explain.emit("因变量已切换。勾选自变量后点「生成关系方程」。")
