@@ -268,26 +268,38 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.tabs)
         self.setCentralWidget(container)
 
-        # 左侧变量树
+        # 左侧变量树：收窄 + 可搜索，列多时不至于靠滚动找
         self.var_list = QListWidget()
         self.var_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.var_list.customContextMenuRequested.connect(self._var_menu)
         self.var_list.itemDoubleClicked.connect(self._use_variable)
+        self.var_list.setUniformItemSizes(True)
         left = QWidget()
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(10, 10, 6, 10)
-        head = QLabel("变量")
-        head.setFont(QFont("", 11, QFont.Bold))
-        ll.addWidget(head)
+        ll.setContentsMargins(8, 8, 6, 8)
+        ll.setSpacing(6)
+        self.var_summary = QLabel("尚未加载数据")
+        self.var_summary.setProperty("role", "muted")
+        self.var_summary.setWordWrap(True)
+        ll.addWidget(self.var_summary)
+        self.var_search = QLineEdit()
+        self.var_search.setPlaceholderText("搜索变量名…")
+        self.var_search.setClearButtonEnabled(True)
+        self.var_search.textChanged.connect(self._filter_vars)
+        ll.addWidget(self.var_search)
         ll.addWidget(self.var_list, 1)
-        self.hint_lbl = QLabel("列类型由程序自动推断，未写死任何列名。\n\n双击列名填入当前页的第一个变量框；右键列名可把它改为数值/类别/时间等类型。")
+        self.hint_lbl = QLabel("双击列名填入当前页变量框；右键可改列类型。")
         self.hint_lbl.setProperty("role", "muted")
         self.hint_lbl.setWordWrap(True)
+        self.hint_lbl.setToolTip("列类型由程序自动推断，未写死任何列名。\n"
+                                  "双击列名 → 填入当前页第一个变量框；\n"
+                                  "右键列名 → 改为数值/类别/时间/布尔/文本/标识。")
         ll.addWidget(self.hint_lbl)
         dock = QDockWidget("数据", self)
         dock.setWidget(left)
         dock.setFeatures(QDockWidget.DockWidgetMovable)
-        dock.setMinimumWidth(210)
+        dock.setMinimumWidth(186)
+        dock.resize(230, 700)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
 
         # 右侧：分析结论 + 操作历史
@@ -866,6 +878,16 @@ class MainWindow(QMainWindow):
         if ds.warnings:
             self.set_explain("<b>加载提示</b><br>" + "<br>".join("· " + w for w in ds.warnings))
 
+    def _filter_vars(self, text: str):
+        q = (text or "").strip().lower()
+        for i in range(self.var_list.count()):
+            it = self.var_list.item(i)
+            name = (it.data(Qt.UserRole) or "") or it.text()
+            if not it.data(Qt.UserRole):          # 分组标题行始终显示
+                it.setHidden(False)
+                continue
+            it.setHidden(bool(q) and q not in str(name).lower())
+
     def refresh_var_tree(self):
         self.var_list.clear()
         groups = [
@@ -907,6 +929,17 @@ class MainWindow(QMainWindow):
                 it.setToolTip(c.suspect)
                 it.setForeground(QColor("#b45309"))
                 self.var_list.addItem(it)
+
+        # 顶部一行总览：这块面板要值得它占的宽度
+        cells = len(self.ds.df.index) * len(self.ds.df.columns)
+        missing = int(self.ds.df.isna().sum().sum())
+        self.var_summary.setText(
+            f"<b>{self.ds.shape_text}</b>　缺失 {missing:,} 格"
+            f"（{missing / cells:.1%}）<br>"
+            f"数值 {len(self.ds.numeric_cols)} · 类别 {len(self.ds.category_cols)} · "
+            f"时间 {len(self.ds.datetime_cols)} · 已排除 {len(flagged)}"
+        )
+        self.var_search.clear()
 
     def set_explain(self, text: str):
         # 按页签记住结论：否则在页签② 会看到上一次在页签④ 生成的回归方程
