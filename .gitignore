@@ -28,3 +28,6 @@ data/samples/
 
 # 运行期产物：崩溃日志与自检报告
 logs/
+
+# PyInstaller 自动生成的构建配方；打包命令以 README / CI 为唯一来源
+DataLens.spec
