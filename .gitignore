@@ -20,3 +20,8 @@ tools/
 
 # 个人运维备忘，不属于项目文件
 docs/推送到GitHub.md
+
+# 以下为本地的验证与课程材料，不属于软件本体，不入库
+tests/
+docs/
+data/samples/

@@ -1,48 +1,38 @@
 # DataLens — 数据分析与回归建模桌面软件
 
-面向"给定数据集 → 描述 → 对比 → 回归建模"的一体化桌面工具。列名不写死，单个 CSV / Excel / JSON、或整个同结构文件目录都能直接加载。已用两份真实数据验证：银行客户流失表（10,127 行）与上证 A 股日线面板（仓库内附 8 只股票样本，本地完整数据为 1095 个分文件）。
+面向"给定数据集 → 描述 → 对比 → 回归建模"的一体化桌面工具。列名不写死，单个 CSV / Excel / JSON、或整个同结构文件目录都能直接加载。
+
+本仓库只包含软件本体：代码、启动入口、依赖清单、打包配置。验证脚本、课程文档与外部数据集不入库（已写进 `.gitignore`，本地仍保留）。
 
 ## 运行
 
 ```bash
-cd DataLens
 python3 -m pip install -r requirements.txt
 python3 run_data_lens.py                 # 打开后点「载入演示数据」即可体验完整流程
 python3 run_data_lens.py 你的数据.csv     # 直接带数据启动
-python3 run_data_lens.py 某个数据目录      # 多文件合并（如上证A股日线文件夹）
+python3 run_data_lens.py 某个数据目录      # 多文件合并（如按股票分文件的日线数据）
 ```
 
-Windows 上把 `python3` 换成 `python` 即可。顶部菜单：**文件**（打开数据 / 文件夹 / 项目，保存项目，演示数据）、**数据处理**（全表编辑 / 数据清洗 / 按条件筛选行 / 时序派生列）、**导出**（PNG / HTML / PDF），右侧是深色浅色切换。
+顶部菜单：**文件**（打开数据 / 文件夹 / 项目，保存项目，演示数据）、**数据处理**（全表编辑 / 数据清洗 / 按条件筛选行 / 时序派生列）、**导出**（PNG / HTML / PDF），右侧是深色浅色切换。
 
-## 一键启动（Windows）
+## 一键启动（macOS）
 
-双击仓库根目录的 **`启动DataLens.bat`** 即可，不需要先打开终端：
+双击 **`启动DataLens.command`** 即可，不需要先打开终端：
 
-- 自动在 `py` 启动器、Anaconda / Miniconda、PATH 和常见安装目录里找一个 **Python 3.10+ 且依赖齐全** 的解释器（本机装的 `D:\python\python.exe` 如果坏了会被自动跳过）；
-- 缺少依赖时会询问是否执行 `pip install -r requirements.txt`；
-- 把数据文件或文件夹直接拖到 bat 上（或 `启动DataLens.bat "D:\数据\销售.csv"`）可以带数据启动；
-- 默认保留控制台窗口，启动失败能看到报错；`启动DataLens.bat -Quiet` 用 `pythonw` 后台启动，不留窗口；
-- `启动DataLens.bat -Check` 只体检不启动，打印选中的解释器、pandas / PySide6 版本并试导入界面模块；
-- 想强制指定解释器，设环境变量 `DATALENS_PYTHON` 为 `python.exe` 的完整路径。
+- 自动在 PATH、`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin` 里找 python3；
+- 缺依赖时先执行 `pip install --user -r requirements.txt` 再启动；
+- 可把数据文件或目录作为参数传入：`./启动DataLens.command ~/数据/销售.csv`；
+- `./启动DataLens.command --check` 只体检不启动，打印选中的解释器与各依赖版本。
 
-bat 只负责转交参数，真正逻辑在 `launch.ps1`；两个文件都要和 `run_data_lens.py` 放在同一目录。
+Windows 没有提供脚本入口，装好依赖后执行 `python run_data_lens.py [数据文件或目录]`。
 
-## 自检
+## 构建前自检
 
-```bash
-python3 tests/smoke_core.py    # 分析内核（不需要界面）
-python3 tests/smoke_ui.py      # 离屏跑通五个页签并截图到 artifacts/shots/
-python3 tests/smoke_real.py    # 用 data/samples 的两份真实数据走一遍界面，含 Logistic 与派生列
-python3 tests/smoke_dialogs.py # 驱动真实的文件/目录选择框：选中、确定、取消、空目录
-python3 tests/smoke_tvm.py     # 货币时间价值内核，逐条用课件口径手算值断言
-python3 tests/smoke_tvm_ui.py  # 页签⑤四个子面板的界面自检
-python3 tests/audit_features.py # 按作业七条要求逐项体检（56 项）
-python3 -m pyflakes app        # 静态检查：未使用的导入/变量（pip install pyflakes）
-```
+CI 在打包前执行一段内联检查（不依赖仓库外的脚本）：加载演示数据并断言列类型推断正确、异常检测有命中、回归搜索给出有限 R² 的候选方程、货币时间价值公式等于手算值（单利 100 元 × 10% × 1 年 = 110；半年复利 5% 的 EAR = 5.0625%），最后离屏构造主窗口并加载数据。任何一步失败都不会产出安装包。
 
-自检脚本会自己把标准输出切到 UTF-8（`tests/_support.py`），所以 Windows 的 GBK 控制台也能直接跑，不会再因为打印 `✓`、`²` 而抛 `UnicodeEncodeError`。脚本里的中文与符号不需要额外设 `PYTHONIOENCODING`。
+需要更完整的验证（内核、五个页签、真实数据、选择框驱动、按作业要求逐项审计）时，把测试脚本放在 `tests/` 下运行即可，该目录不入库。
 
-文件与目录选择框使用 `QFileDialog` 的非原生面板（`DontUseNativeDialog`），因此可被脚本驱动，行为在 Windows / macOS / CI 上保持一致。
+文件与目录选择框使用 `QFileDialog` 的非原生面板（`DontUseNativeDialog`），行为在 Windows / macOS / CI 上一致，也因此可以被脚本驱动。
 
 ## 打包成独立软件
 
@@ -65,23 +55,22 @@ Windows 得到 `dist/DataLens/DataLens.exe`，macOS 得到 `dist/DataLens/DataLe
 | 3 对比分析 | 页签③ | 分组对比（含 t / Mann-Whitney / ANOVA / Kruskal 检验 + **Cohen's d / η² 效应量 + Tukey / Bonferroni 事后两两比较**）、多列归一化对比、时间段环比 / 同比 |
 | 4 回归与关系方程 | 页签④ `app/core/models.py` | 连续因变量：7 个模型族 × 任意自变量组合 + 二元/多元 + 逐步回归，输出 R² / 调整R² / 交叉验证R² / RMSE / AIC / BIC 与残差诊断（Q-Q、DW、Breusch-Pagan、VIF）。二分类因变量自动切 Logistic（Newton-Raphson），输出伪R²、AUC、KS、混淆矩阵、优势比森林图。类别自变量自动独热编码；**自变量池点击整行即可勾选/取消，默认勾选相关度最高的 4 个并显示「已选 N / M」**。**自动剔除与因变量近乎等价的"重复标签/派生列"**，避免 AUC=1 的假完美结果 |
 | 5 界面 | `app/ui/` | 三栏布局 + 顶部菜单，浅 / 深色主题；每个图支持滚轮缩放 / 拖动平移 / 双击复位 / 右键保存；生成任何图表时状态栏显示进度条；一键导出全部 PNG、**HTML 报告**或 **PDF 报告**（含表格与内嵌图）；回归搜索在后台线程执行并显示进度条，界面不冻结；右侧「操作历史」可搜索/按动作筛选、导出 Markdown，并随项目与报告保存 |
-| 6 AI 分工 | `docs/AI分工与实现过程.md` | PPT 直接可用的内容 |
-| 课程知识落地 | 页签⑤ `app/core/tvm.py` | 货币时间价值：单利/复利/连续复利与频数收敛、有效年利率两种换算口径、活期 360 天口径计息、四种还款方式计划表（含提前还款与 LPR 重定价）、债券现值/终值/转让值、NPV/IRR/XNPV/XIRR（含多根与符号法则提示）、简单与对数收益率、麦考利久期/修正久期/凸度。详见 `docs/货币时间价值-知识点落地对照.md` |
+| 6 AI 分工 | 本地交付材料（不入库） | 说明哪些部分由 AI 实现、借助 AI 的过程与返工案例 |
+| 课程知识落地 | 页签⑤ `app/core/tvm.py` | 货币时间价值：单利/复利/连续复利与频数收敛、有效年利率两种换算口径、活期 360 天口径计息、四种还款方式计划表（含提前还款与 LPR 重定价）、债券现值/终值/转让值、NPV/IRR/XNPV/XIRR（含多根与笛卡尔符号法则提示）、简单与对数收益率、麦考利久期/修正久期/凸度 |
 | 附加 | `app/core/derive.py` | 时序派生列：收益率、对数收益、一阶差分、滞后 1/5/20 期、20 期均线与波动率，支持按实体分组避免滞后跨行串行 |
-| 工程约定 | `docs/代码结构与质量约定.md` | 分层职责、数据契约、编码/命名/自检约定，以及本次代码整理做了哪些合并与去重 |
-| 竞品对标 | `docs/竞品对比与改进清单.md` | 与 jamovi / JASP / SPSS / Orange 的能力矩阵、本轮补齐的功能、性能前后对比与下一轮优先级 |
 
 ## 目录
 
 ```
-app/core/    io 数据接入 · edit 单元格编辑 · clean 清洗/筛选 · project 项目文件 · history 操作历史 · stats 描述与对比 · models 回归与Logistic · tvm 货币时间价值 · derive 时序派生 · plots 图表
+app/core/    io 数据接入 · edit 单元格编辑 · clean 清洗与筛选 · project 项目文件 · history 操作历史 · stats 描述与对比 · models 回归与 Logistic · tvm 货币时间价值 · derive 时序派生 · plots 图表
 app/ui/      widgets 通用控件 · tabs 四个分析页 · tvm_tab 时间价值页 · clean_dialog 清洗 · filter_dialog 筛选 · edit_dialog 全表编辑 · shell 主窗口
-tests/       _support 测试公共设置 · smoke_core · smoke_ui · smoke_real · smoke_dialogs · smoke_tvm · smoke_tvm_ui · audit_features
-data/        demo_sales.csv 演示数据 · samples/ 两份真实数据样本
-docs/        AI分工与实现过程 · 货币时间价值-知识点落地对照 · 代码结构与质量约定 · 竞品对比与改进清单 · 推送到GitHub
-启动DataLens.bat   Windows 一键启动入口（转交给 launch.ps1）
-launch.ps1         启动器逻辑：找 Python、查依赖、处理数据路径
+data/        demo_sales.csv 演示数据（含趋势/季节/促销/异常/缺失；文件缺失时由 io.make_demo_dataset 自动生成）
+.github/     workflows/build.yml 双平台自动打包 + 构建前自检
+run_data_lens.py       源码运行入口
+启动DataLens.command    macOS 双击启动入口（自动找解释器、装依赖、--check 体检）
 ```
+
+不入库但本地保留的：`tests/` 验证脚本、`docs/` 课程文档、`data/samples/` 外部数据集、`artifacts/` 截图、`exports/` 导出产物、`tools/` 结构图生成脚本。
 
 ## 架构一览
 
