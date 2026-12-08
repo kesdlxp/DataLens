@@ -289,7 +289,6 @@ class ObserverTab(BaseTab):
         left.addWidget(statcard)
         statcard.add(self.stat_table)
         left.addStretch(1)
-        inner.addLayout(left, 1)
 
         right = QVBoxLayout()
         self.trend_plot = PlotArea("变化趋势图")
@@ -297,14 +296,19 @@ class ObserverTab(BaseTab):
         sp = QSplitter(Qt.Vertical)
         sp.addWidget(self.trend_plot)
         sp.addWidget(self.dist_plot)
-        sp.setSizes([360, 320])
-        right.addWidget(sp, 1)
+        sp.setSizes([430, 360])
+        right.addWidget(sp, 3)
         oc = Card("被判定为异常的记录")
         self.out_table = QTableWidget()
         self.out_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         oc.add(self.out_table)
         right.addWidget(oc, 1)
-        inner.addLayout(right, 2)
+        # 参数栏固定窄、图表区吃掉剩余宽度：图在右边且占大头
+        left_widget = QWidget()
+        left_widget.setLayout(left)
+        left_widget.setMaximumWidth(340)
+        inner.addWidget(left_widget, 1)
+        inner.addLayout(right, 4)
         root.addLayout(inner, 1)
 
         self.run.clicked.connect(self.refresh)
@@ -469,9 +473,10 @@ class ComparatorTab(BaseTab):
         rl.addWidget(self.table, 1)
         self.test_lbl = HLabel("显著性检验结果将显示在这里。")
         rl.addWidget(self.test_lbl)
-        split.addWidget(self.plot)
+        # 图统一放右侧且占大头，结果表在左
         split.addWidget(right)
-        split.setSizes([620, 330])
+        split.addWidget(self.plot)
+        split.setSizes([340, 760])
         root.addWidget(split, 1)
 
         self.run.clicked.connect(self.refresh)

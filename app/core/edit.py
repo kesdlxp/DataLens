@@ -25,6 +25,10 @@ def format_cell(value, raw: bool = True) -> str:
     except (TypeError, ValueError):
         pass
     if isinstance(value, (float, np.floating)):
+        # 整数值（样本数、金额、股本）不该显示成 2.9e+04；
+        # 编辑态 raw=True 用不带千分位的写法，保证 parse_cell 能原样读回。
+        if float(value).is_integer() and abs(value) >= 1000:
+            return f"{int(value):,}" if not raw else f"{int(value)}"
         return f"{value:.6g}" if raw else f"{value:,.4g}"
     if isinstance(value, pd.Timestamp):
         return value.strftime("%Y-%m-%d")

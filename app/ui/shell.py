@@ -196,7 +196,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("DataLens 数据分析与回归建模")
-        self.resize(1420, 880)
+        self.resize(1680, 980)
         self.ds = None
         self._dark = False
         self.history = history_mod.History()
@@ -257,6 +257,7 @@ class MainWindow(QMainWindow):
             w.ready.connect(self._hide_busy)
             self.tabs.addTab(w, name)
         self.tabs.currentChanged.connect(self._retheme_current_tab)
+        self.tabs.currentChanged.connect(self._restore_explain)
         self.overview.changed.connect(self._on_preview_edited)
         self.tvm.busy.connect(self._show_busy)
         self.tvm.ready.connect(self._hide_busy)
@@ -325,9 +326,11 @@ class MainWindow(QMainWindow):
         dock2 = QDockWidget("说明", self)
         dock2.setWidget(rd)
         dock2.setFeatures(QDockWidget.DockWidgetMovable)
-        dock2.setMinimumWidth(260)
+        dock2.setMinimumWidth(230)
+        dock2.resize(300, 700)
         self.addDockWidget(Qt.RightDockWidgetArea, dock2)
 
+        self._explain_by_tab: dict[int, str] = {}
         self.statusBar().showMessage("就绪")
         # 放在窗口构造里，保证自检脚本（不走 main）也用到同一套自绘风格
         app = QApplication.instance()
@@ -906,6 +909,15 @@ class MainWindow(QMainWindow):
                 self.var_list.addItem(it)
 
     def set_explain(self, text: str):
+        # 按页签记住结论：否则在页签② 会看到上一次在页签④ 生成的回归方程
+        self._explain_by_tab[self.tabs.currentIndex()] = text
+        self._render_explain(text)
+
+    def _restore_explain(self, index: int):
+        text = self._explain_by_tab.get(index)
+        self._render_explain(text or "<span style='color:#9ca3af'>这一页还没有生成过结论。</span>")
+
+    def _render_explain(self, text: str):
         self.explain_view.setHtml(
             f"<div style='font-size:12.5px;line-height:1.6'>{text}</div>"
             f"<div style='color:#9ca3af;font-size:11px;margin-top:10px'>更新于 {datetime.now():%H:%M:%S}</div>"
