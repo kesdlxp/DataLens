@@ -1,0 +1,23 @@
+[
+ {
+  "path": "/Users/kesd/Desktop/Qcoder/data-lens/data/samples/信用卡数据集.csv",
+  "kind": "file",
+  "opened_at": "2026-12-08 15:07",
+  "rows": 10127,
+  "cols": 23
+ },
+ {
+  "path": "/Users/kesd/Desktop/Qcoder/data-lens/data/samples/上证A股",
+  "kind": "folder",
+  "opened_at": "2026-12-08 15:07",
+  "rows": 29004,
+  "cols": 24
+ },
+ {
+  "path": "/Users/kesd/Desktop/Qcoder/data-lens/data/demo_sales.csv",
+  "kind": "file",
+  "opened_at": "2026-12-08 15:07",
+  "rows": 720,
+  "cols": 9
+ }
+]

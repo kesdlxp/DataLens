@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 
 from ..core import history as history_mod
 from ..core import io as dsio
+from ..core import recent
 from ..core import project as prj
 from .clean_dialog import CleanDialog
 from .edit_dialog import EditTableDialog
@@ -221,6 +222,14 @@ class MainWindow(QMainWindow):
             ("保存项目…", self.save_project),
             ("载入演示数据", self.load_demo),
         ])
+        self.recent_menu = QMenu(self)
+        recent_btn = QToolButton()
+        recent_btn.setText("最近打开")
+        recent_btn.setPopupMode(QToolButton.InstantPopup)
+        recent_btn.setMenu(self.recent_menu)
+        tb.addWidget(recent_btn)
+        self._refresh_recent_menu()
+
         self._add_tool_menu(tb, "数据处理", [
             ("全表编辑…", self.edit_data),
             ("数据清洗…", self.clean_data),
@@ -662,6 +671,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"项目打开失败：{e}")
             return
         self._apply_dataset(ds, f"已打开项目：{os.path.basename(path)}")
+        self._note_recent(path, "project")
         self._restore_state(state)
         self._log("打开项目", os.path.basename(path))
 
@@ -774,6 +784,45 @@ class MainWindow(QMainWindow):
         self.path_label.setText(f"{os.path.basename(self.ds.source.rstrip('/'))} · {self.ds.shape_text}")
         self.statusBar().showMessage("已修改预览中的单元格；其他页签的结果需要重新生成")
 
+    def _note_recent(self, path: str, kind: str) -> None:
+        try:
+            items = recent.remember(path, kind,
+                                    rows=len(self.ds.df) if self.ds is not None else None,
+                                    cols=len(self.ds.df.columns) if self.ds is not None else None)
+            self._refresh_recent_menu(items)
+        except OSError:
+            pass
+
+    def _open_recent(self, path: str, kind: str) -> None:
+        if not os.path.exists(path):
+            self.statusBar().showMessage(f"路径已不存在：{path}")
+            return
+        if kind == "folder" or os.path.isdir(path):
+            self.load_folder_path(path)
+        elif path.endswith(".datalens.json") or path.endswith(".json") and "项目" in path:
+            self.open_project(path)
+        else:
+            self.load_path(path)
+
+    def _refresh_recent_menu(self, items=None) -> None:
+        """重建「最近打开」子菜单；没有记录时显示不可点的说明项。"""
+        menu = getattr(self, "recent_menu", None)
+        if menu is None:
+            return
+        items = recent.load() if items is None else items
+        menu.clear()
+        if not items:
+            empty = menu.addAction("（还没有打开记录）")
+            empty.setEnabled(False)
+            return
+        for it in items:
+            act = menu.addAction(recent.display(it))
+            act.setToolTip(it["path"])
+            act.triggered.connect(lambda checked=False, p=it["path"], k=it["kind"]: self._open_recent(p, k))
+        menu.addSeparator()
+        clear_act = menu.addAction("清空最近打开记录")
+        clear_act.triggered.connect(lambda checked=False: (recent.clear(), self._refresh_recent_menu([])))
+
     def load_folder_path(self, folder: str, max_files: int = 300):
         self.statusBar().showMessage(f"正在合并 {folder} 下的文件…")
         QApplication.processEvents()
@@ -783,6 +832,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"加载失败：{e}")
             return
         self._apply_dataset(ds)
+        self._note_recent(folder, "folder")
         self._log("合并目录", f"{os.path.basename(folder)} · {ds.shape_text}")
 
     def derive_columns(self):
@@ -861,6 +911,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"加载失败：{e}")
             return
         self._apply_dataset(ds)
+        self._note_recent(path, "file")
         self._log("加载数据", f"{os.path.basename(path)} · {ds.shape_text}")
 
     def _apply_dataset(self, ds, status: str | None = None, keep_tab: bool = False):
