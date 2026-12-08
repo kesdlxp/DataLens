@@ -5,6 +5,7 @@ import base64
 import html as htmllib
 import os
 import re
+import sys
 from datetime import datetime
 from io import BytesIO
 
@@ -908,15 +909,22 @@ class MainWindow(QMainWindow):
             ("05e_收益率", self.tvm.p_plot),
         ]
 
+    @staticmethod
+    def _app_root() -> str:
+        """可执行文件/项目根目录：打包后落在 exe 旁边，源码运行时落在仓库根目录。"""
+        if getattr(sys, "frozen", False):
+            return os.path.dirname(sys.executable)
+        return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
     def _chart_export_dir(self) -> str:
-        """图表导出的落点：单文件数据导出到文件同级，目录数据集导出到目录内部。"""
-        src = self.ds.source
-        if src.endswith("个文件）") and "（" in src:
-            src = src[: src.rindex("（")]
-        src = src.rstrip("\\/")
-        if os.path.isdir(src):
-            return src
-        return os.path.dirname(src) or os.getcwd()
+        """导出落点统一为项目下的 exports/。
+
+        旧行为是写到数据文件旁边——那会污染数据目录（实测把 5 个 PNG
+        写进了 data/samples/ 并被提交进仓库），数据不可变的原则也被破坏。
+        """
+        d = os.path.join(self._app_root(), "exports")
+        os.makedirs(d, exist_ok=True)
+        return d
 
     def export_charts(self):
         if self.ds is None:

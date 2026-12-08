@@ -423,11 +423,18 @@ def _export_check():
     if n == 0:
         raise AssertionError("导出目录为空")
 
-    # 目录数据集的落点必须是目录本身，而不是它的父目录
+    # 导出落点必须是项目下的 exports/，不得写进数据目录
+    # （旧行为把 PNG 写到数据文件同级，实际污染过 data/samples/ 并被提交进仓库）
+    expected = os.path.join(win._app_root(), "exports")
+    if os.path.normcase(os.path.abspath(base)) != os.path.normcase(os.path.abspath(expected)):
+        raise AssertionError(f"导出落点应为 {expected}，实际 {base}")
     win.ds = SimpleNamespace(source=ASHARE + "（8 个文件）")
     folder_out = win._chart_export_dir()
-    if os.path.normcase(os.path.abspath(folder_out)) != os.path.normcase(os.path.abspath(ASHARE)):
-        raise AssertionError(f"目录数据集的导出落点应为 {ASHARE}，实际 {folder_out}")
+    if os.path.normcase(os.path.abspath(folder_out)) != os.path.normcase(os.path.abspath(expected)):
+        raise AssertionError(f"目录数据集也应导出到 {expected}，实际 {folder_out}")
+    polluted = [d for d in os.listdir(os.path.dirname(CREDIT)) if d.startswith("图表导出")]
+    if polluted:
+        raise AssertionError(f"数据目录被污染：{polluted}")
     return f"{n} 张 PNG；目录数据集落点正确"
 
 

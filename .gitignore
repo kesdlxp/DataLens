@@ -9,3 +9,7 @@ dist/
 # 结构图产物由 tools/make_diagrams.py 生成，不进仓库
 docs/diagrams/
 docs/结构图.html
+
+# 导出产物与本地工具脚本，不进仓库
+exports/
+tools/
