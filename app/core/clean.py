@@ -207,9 +207,13 @@ def filter_dataset(ds: Dataset, conditions: list[FilterCondition], how: str = "a
     """按一组条件筛选行，返回新的 Dataset；没有命中行时抛 ValueError。"""
     if not conditions:
         raise ValueError("至少需要一个筛选条件")
-    mask = pd.Series(True, index=ds.df.index)
-    for cond in conditions:
-        m = _condition_mask(ds.df, ds, cond).fillna(False)
+    masks = [_condition_mask(ds.df, ds, c).fillna(False) for c in conditions]
+    if how not in ("and", "or"):
+        raise ValueError(f"未知的组合方式：{how}")
+    # 初始值必须取第一个条件，不能取全 True：
+    # 全 True 起步时 "True | m" 恒为 True，"或"筛选会退化成不过滤。
+    mask = masks[0]
+    for m in masks[1:]:
         mask = (mask & m) if how == "and" else (mask | m)
 
     out = ds.df[mask.to_numpy()]

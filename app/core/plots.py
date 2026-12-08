@@ -192,8 +192,28 @@ def plot_distribution(s: pd.Series, col: str, bounds: tuple[float, float] | None
     return f
 
 
+def _cat_label(v) -> str:
+    """类别刻度标签：数字保留数值格式，文本原样显示（截断防溢出）。"""
+    if isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool):
+        return f"{v:g}"
+    return str(v)[:14]
+
+
+def _numeric_index(counts: pd.Series) -> np.ndarray | None:
+    """类别取值能安全转成数值时返回数组，否则 None。
+
+    文本类别（渠道/性别）没有数值顺序，异常判据边界对它没有意义，
+    必须整段跳过，而不是 to_numpy(float) 直接抛错。
+    """
+    try:
+        arr = counts.index.to_numpy(dtype=float)
+    except (TypeError, ValueError):
+        return None
+    return arr if arr.size and np.isfinite(arr).all() else None
+
+
 def plot_value_counts(s: pd.Series, col: str, bounds: tuple[float, float] | None = None) -> Figure:
-    """离散列：按取值画频数条形图，异常判据用虚线标在对应取值位置。"""
+    """离散列：按取值画频数条形图，数值型类别再叠加异常判据边界。"""
     counts = s.dropna().value_counts().sort_index()
     f, a = _fig(9.2, 3.8)
     if counts.empty:
@@ -201,24 +221,26 @@ def plot_value_counts(s: pd.Series, col: str, bounds: tuple[float, float] | None
         return f
     xs = np.arange(len(counts))
     vals = counts.to_numpy(float)
+    idx_num = _numeric_index(counts)
+    use_bounds = bounds is not None and np.isfinite(bounds[0]) and idx_num is not None
     bad = np.zeros(len(counts), dtype=bool)
-    if bounds is not None and np.isfinite(bounds[0]):
-        index = counts.index.to_numpy(float)
-        bad = (index < bounds[0]) | (index > bounds[1])
+    if use_bounds:
+        bad = (idx_num < bounds[0]) | (idx_num > bounds[1])
     colors = [PALETTE[5] if flag else PALETTE[0] for flag in bad]
     a.bar(xs, vals, color=colors, alpha=0.85, width=0.72)
     for i, v in enumerate(vals):
         a.text(i, v, f"{int(v):,}", ha="center", va="bottom", fontsize=8, color=INK)
-    a.set_xticks(xs, [f"{v:g}" for v in counts.index])
+    a.set_xticks(xs, [_cat_label(v) for v in counts.index])
     a.set_ylabel("记录数")
     a.set_ylim(0, max(vals.max() * 1.15, 1) if len(vals) else 1)
-    if bounds is not None and np.isfinite(bounds[0]):
-        index = counts.index.to_numpy(float)
+    if use_bounds:
         for bound in bounds:
-            pos = np.searchsorted(index, float(bound)) - 0.5
+            pos = np.searchsorted(idx_num, float(bound)) - 0.5
             a.axvline(pos, color=PALETTE[5], ls="--", lw=1.2)
         n_out = int(vals[bad].sum()) if len(vals) else 0
-        sub = f"{len(counts)} 种取值，共 {int(vals.sum()):,} 个非空；判据外 {n_out} 个（红色）"
+        sub = f"{len(counts)} 种取值，共 {int(vals.sum()):,} 个非空；判据外 {n_out} 个（青色高亮，与页签②异常点同色）"
+    elif bounds is not None and idx_num is None:
+        sub = f"{len(counts)} 种文本取值，共 {int(vals.sum()):,} 个非空；文本类别无数值顺序，不叠加异常判据"
     else:
         sub = f"{len(counts)} 种取值，共 {int(vals.sum()):,} 个非空"
     _title(a, f"取值频数：{col}", sub)
@@ -237,6 +259,14 @@ def plot_discrete_sequence(x: pd.Series, s: pd.Series, col: str, is_time: bool,
         return f
     xs = pd.to_datetime(frame["x"]) if is_time else frame["x"]
     ys = pd.to_numeric(frame["y"], errors="coerce")
+    code_labels = None
+    if ys.isna().all() and frame["y"].notna().any():
+        # 文本类别：pd.to_numeric 会全变 NaN，画出来是一张只有抖动的空图。
+        # 按取值编码成 1..k，并把刻度还原成原始文本。
+        cats = sorted(pd.unique(frame["y"].dropna().astype(str)))
+        mapping = {c: i + 1 for i, c in enumerate(cats)}
+        ys = frame["y"].astype(str).map(mapping).astype(float)
+        code_labels = {v: k for k, v in mapping.items()}
     jitter = pd.Series(((np.arange(len(frame)) % 5) - 2) * 0.06, index=frame.index)
     if outliers is not None:
         mask = outliers.reindex(frame.index).fillna(False).astype(bool)
@@ -250,20 +280,27 @@ def plot_discrete_sequence(x: pd.Series, s: pd.Series, col: str, is_time: bool,
     ticks = sorted(pd.unique(ys.dropna()))
     if ticks:
         a1.set_yticks(ticks)
+        if code_labels:
+            a1.set_yticklabels([code_labels[t] for t in ticks])
         a1.set_ylim(min(ticks) - 0.9, max(ticks) + 0.9)
     a1.set_ylabel(col)
     _title(a1, "按行序的取值（抖动显示）", "离散列没有连续趋势，看点在哪些取值上聚集与跳变")
     if is_time:
         _tidy_dates(a1)
 
-    bp = a2.boxplot(ys.dropna(), vert=True, patch_artist=True, widths=0.45,
-                    flierprops={"marker": "o", "ms": 4, "mfc": PALETTE[5], "mec": PALETTE[5]})
-    for box in bp["boxes"]:
-        box.set(facecolor="#eff6ff", edgecolor=PALETTE[0])
-    for median in bp["medians"]:
-        median.set(color=PALETTE[1], lw=2)
-    a2.set_xticks([])
-    _title(a2, "箱线图")
+    if code_labels:
+        # 文本类别被编码成 1..k，中位数/四分位对编码没有意义，不画箱线图
+        a2.axis("off")
+        _title(a2, "箱线图不适用", "文本取值的编码大小是人为指定的，中位数等统计量无意义")
+    else:
+        bp = a2.boxplot(ys.dropna(), vert=True, patch_artist=True, widths=0.45,
+                        flierprops={"marker": "o", "ms": 4, "mfc": PALETTE[5], "mec": PALETTE[5]})
+        for box in bp["boxes"]:
+            box.set(facecolor="#eff6ff", edgecolor=PALETTE[0])
+        for median in bp["medians"]:
+            median.set(color=PALETTE[1], lw=2)
+        a2.set_xticks([])
+        _title(a2, "箱线图")
     return f
 
 
