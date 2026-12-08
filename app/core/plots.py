@@ -174,12 +174,27 @@ def plot_distribution(s: pd.Series, col: str, bounds: tuple[float, float] | None
         sample.astype(float).plot.kde(ax=a1, color=PALETTE[1], lw=1.8, grid=False)
     except Exception:
         pass
+    lo, hi = float(v.min()), float(v.max())
+    pad = (hi - lo) * 0.04 or abs(hi) * 0.05 or 1.0
+    # KDE 会在数据边界外继续外推，导致横轴出现 -5000 这种 GDP/价格根本不可能的取值。
+    # 轴范围裁到实际数据区间；非负数据不下探到负数。
+    x_lo = max(lo - pad, 0.0) if lo >= 0 else lo - pad
+    x_hi = hi + pad
+    a1.set_xlim(x_lo, x_hi)
+    a2.set_ylim(x_lo, x_hi)
+    bound_note = ""
+    if bounds and np.isfinite(bounds[0]) and np.isfinite(bounds[1]):
+        if bounds[0] < x_lo or bounds[1] > x_hi:
+            bound_note = f"　判据边界 [{bounds[0]:.4g}, {bounds[1]:.4g}] 超出数据范围"
     if bounds and np.isfinite(bounds[0]):
-        a1.axvline(bounds[0], color=PALETTE[5], ls="--", lw=1.2)
-        a1.axvline(bounds[1], color=PALETTE[5], ls="--", lw=1.2, label="异常判据边界")
+        for b in (bounds[0], bounds[1]):
+            if x_lo <= b <= x_hi:
+                a1.axvline(b, color=PALETTE[5], ls="--", lw=1.2)
+        a1.plot([], [], color=PALETTE[5], ls="--", lw=1.2, label="异常判据边界")
         a1.legend(fontsize=8)
     _title(a1, f"分布与范围：{col}",
-           f"P5={desc.get('P5', float('nan')):.4g}  中位数={desc.get('中位数', float('nan')):.4g}  P95={desc.get('P95', float('nan')):.4g}")
+           f"P5={desc.get('P5', float('nan')):.4g}  中位数={desc.get('中位数', float('nan')):.4g}  "
+           f"P95={desc.get('P95', float('nan')):.4g}{bound_note}")
 
     bp = a2.boxplot(v, vert=True, patch_artist=True, widths=0.45,
                     flierprops={"marker": "o", "ms": 4, "mfc": PALETTE[5], "mec": PALETTE[5]})

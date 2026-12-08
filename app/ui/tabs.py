@@ -256,6 +256,14 @@ class ObserverTab(BaseTab):
         bar.addWidget(QLabel("时间轴"))
         self.xcol = ColumnCombo((KIND_DATETIME, KIND_NUMERIC))
         bar.addWidget(self.xcol)
+        # 面板数据（多实体堆在一张表里）必须能选实体，否则按行序连线会在实体之间来回跳
+        bar.addWidget(QLabel("实体"))
+        self.group = QComboBox()
+        self.group.setToolTip("按哪一列区分实体（如股票代码）")
+        bar.addWidget(self.group)
+        self.entity = QComboBox()
+        self.entity.setToolTip("只分析该实体的行；选「全部行」时趋势图可能因跨实体连线而失真")
+        bar.addWidget(self.entity)
         self.run = QPushButton("绘制")
         bar.addWidget(self.run)
         bar.addStretch(1)
@@ -314,11 +322,66 @@ class ObserverTab(BaseTab):
         self.run.clicked.connect(self.refresh)
         self.method.currentIndexChanged.connect(self.refresh)
         self.sens.sliderReleased.connect(self.refresh)
+        self.group.currentIndexChanged.connect(self._on_group_changed)
+        self.entity.currentIndexChanged.connect(self.refresh)
+
+    def _on_group_changed(self):
+        self._load_entity_values()
+        self.refresh()
 
     def on_dataset(self):
         self.col.load(self.ds, prefer=(self.ds.numeric_cols[0] if self.ds.numeric_cols else None))
         self.xcol.load(self.ds, prefer=self.ds.index_col)
+        self._load_entities()
         self._clear_view()
+
+    def _load_entities(self):
+        """实体下拉：分组列 + 该列的取值。默认选中分组列（若数据集来自多文件目录）。"""
+        self.group.blockSignals(True)
+        self.group.clear()
+        self.group.addItem("不按实体筛选")
+        for c in self.ds.category_cols[:30]:
+            if self.ds.info(c).distinct <= 2000:
+                self.group.addItem(c, c)
+        if self.ds.group_col and self.ds.group_col in self.ds.names:
+            idx = self.group.findData(self.ds.group_col)
+            if idx >= 0:
+                self.group.setCurrentIndex(idx)
+        self.group.blockSignals(False)
+        self._load_entity_values()
+
+    def _load_entity_values(self):
+        self.entity.blockSignals(True)
+        self.entity.clear()
+        gname = self.group.currentData()
+        if not gname:
+            self.entity.addItem("全部行")
+            self.entity.setEnabled(False)
+        else:
+            self.entity.setEnabled(True)
+            self.entity.addItem("全部行（面板数据，趋势图会跨实体连线）")
+            for v in sorted(self.ds.df[gname].dropna().astype(str).unique())[:2000]:
+                self.entity.addItem(v)
+        self.entity.blockSignals(False)
+
+    def _view(self) -> dsio.Dataset:
+        """按实体筛选后的数据集视图：保留原索引与列元信息，只做行过滤。"""
+        gname = self.group.currentData()
+        val = self.entity.currentText() if gname else ""
+        if not gname or not val or val.startswith("全部行"):
+            return self.ds
+        mask = self.ds.df[gname].astype(str) == val
+        sub = self.ds.df.loc[mask]
+        if sub.empty:
+            return self.ds
+        return dsio.Dataset(
+            df=sub,
+            columns=self.ds.columns,
+            source=f"{self.ds.source}｜{gname}={val}",
+            warnings=list(self.ds.warnings),
+            index_col=self.ds.index_col,
+            group_col=gname,
+        )
 
     def _clear_view(self):
         """换数据集时清掉旧图与旧表，避免与当前数据对不上。"""
@@ -331,11 +394,12 @@ class ObserverTab(BaseTab):
         if self.ds is None or not self.col.currentText():
             return
         col = self.col.currentText()
+        view = self._view()
         QApplication.setOverrideCursor(Qt.WaitCursor)
         self.begin_busy("正在计算异常值并绘图…")
         QApplication.processEvents()
         try:
-            s = pd.to_numeric(self.ds.df[col], errors="coerce")
+            s = pd.to_numeric(view.df[col], errors="coerce")
             if s.dropna().empty:
                 self.trend_plot.clear()
                 self.dist_plot.clear()
@@ -343,33 +407,51 @@ class ObserverTab(BaseTab):
                 fill_table(self.out_table, None)
                 self.explain.emit(f"<b>{col}</b> 没有有效数值，无法做描述统计与异常判定。")
                 return
-            res = st.detect_outliers(self.ds, col, self.method.currentText(), self.sens.value() / 100)
-            desc = st.describe(self.ds, col)
-            fill_table(self.stat_table, pd.DataFrame(list(desc.items()), columns=["指标", "数值"]))
-
+            res = st.detect_outliers(view, col, self.method.currentText(), self.sens.value() / 100)
+            desc = st.describe(view, col)
             xname = self.xcol.currentText()
-            is_time = bool(xname) and self.ds.info(xname).kind == KIND_DATETIME
-            x = self.ds.df[xname] if xname else pd.Series(np.arange(len(s)), index=self.ds.df.index)
-            if st.is_discrete(self.ds.df[col]):
-                self.trend_plot.show_figure(plt_.plot_value_counts(s, col, res.bounds))
-                self.dist_plot.show_figure(plt_.plot_discrete_sequence(x, s, col, is_time, res.mask))
+            is_time = bool(xname) and view.info(xname).kind == KIND_DATETIME
+            x = view.df[xname] if xname else pd.Series(np.arange(len(s)), index=view.df.index)
+            discrete = st.is_discrete(view.df[col])
+
+            # 分步执行并记录失败：以前任何一步抛异常都会静默中断，
+            # 结果就是"图画了、表是空的、结论还是上一页的"，用户完全看不出出错。
+            failures: list[str] = []
+
+            def step(name, fn):
+                try:
+                    fn()
+                except Exception as e:
+                    failures.append(f"{name}：{type(e).__name__}: {e}")
+
+            step("统计摘要", lambda: fill_table(
+                self.stat_table, pd.DataFrame(list(desc.items()), columns=["指标", "数值"])))
+            if discrete:
+                step("取值频数图", lambda: self.trend_plot.show_figure(plt_.plot_value_counts(s, col, res.bounds)))
+                step("按行序图", lambda: self.dist_plot.show_figure(
+                    plt_.plot_discrete_sequence(x, s, col, is_time, res.mask)))
                 extra = (
                     f"<br>该列只有 {int(s.dropna().nunique())} 种整数取值，"
                     "所以用「取值频数 + 按行序跳动」展示；连续趋势与 ±2σ 带对离散列没有意义，异常判据仅作参考。"
                 )
             else:
-                band = st.rolling(self.ds, col, self.win_spin.value(), x=x)
-                self.trend_plot.show_figure(plt_.plot_trend(band["x"], band, col, is_time, res.mask, "变化情况"))
-                self.dist_plot.show_figure(plt_.plot_distribution(s, col, res.bounds, desc))
+                band = st.rolling(view, col, self.win_spin.value(), x=x)
+                step("趋势图", lambda: self.trend_plot.show_figure(
+                    plt_.plot_trend(band["x"], band, col, is_time, res.mask, "变化情况")))
+                step("分布图", lambda: self.dist_plot.show_figure(plt_.plot_distribution(s, col, res.bounds, desc)))
                 extra = "<br>提示：明显偏态时优先用 IQR/MAD，3σ 会误判。"
-            tbl = st.outlier_table(self.ds, col, res)
-            fill_table(self.out_table, tbl)
+            step("异常记录表", lambda: fill_table(self.out_table, st.outlier_table(view, col, res)))
+
+            scope = f"（实体 {self.entity.currentText()}，{view.df.shape[0]:,} 行）" if view is not self.ds else ""
             self.explain.emit(
-                f"<b>{col}</b> 用「{self.method.currentText()}」判出 <b>{res.count}</b> 个异常点（占 {res.ratio:.1%}），"
+                f"<b>{col}</b>{scope} 用「{self.method.currentText()}」判出 <b>{res.count}</b> 个异常点（占 {res.ratio:.1%}），"
                 f"判据区间 [{res.bounds[0]:.4g}, {res.bounds[1]:.4g}]。{res.detail}<br>"
                 f"极差 {desc.get('极差', float('nan')):.4g}，中间 50% 落在 IQR [{desc.get('Q1', 0):.4g}, {desc.get('Q3', 0):.4g}]，"
                 f"偏度 {desc.get('偏度', 0):.2f}（{'右偏' if desc.get('偏度', 0) > 0.5 else '左偏' if desc.get('偏度', 0) < -0.5 else '近似对称'}）。"
                 + extra
+                + ("".join(f"<br><span style='color:#b45309'>⚠ 该步未完成：{f}</span>" for f in failures) or
+                   f"<br><span style='color:#047857'>✓ 本页 {res.count} 个异常点已全部列在下方表格中</span>"
+                   if res.count else "<br><span style='color:#047857'>✓ 当前判据下没有异常点，因此下方表格为空是正常的</span>")
             )
         finally:
             self.end_busy()
