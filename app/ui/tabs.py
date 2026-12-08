@@ -3,21 +3,19 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
-    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFileDialog,
-    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QProgressBar,
     QPushButton,
     QRadioButton,
-    QScrollArea,
     QSlider,
     QSpinBox,
     QSplitter,
@@ -28,36 +26,38 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import edit as edit_core
 from ..core import io as dsio
 from ..core import models as mdl
 from ..core import plots as plt_
 from ..core import stats as st
+from ..core.io import KIND_BOOLEAN, KIND_CATEGORY, KIND_DATETIME, KIND_NUMERIC
 from .widgets import Card, ColumnCombo, HLabel, MultiColumnList, PlotArea, section
 
 
-def fill_table(table: QTableWidget, df: pd.DataFrame, highlight_col: str | None = None):
+def _cell_text(value, raw: bool = False) -> str:
+    """表格单元格显示文本；预览/全表编辑共用同一套格式化规则。"""
+    return edit_core.format_cell(value, raw=raw)
+
+
+def fill_table(table: QTableWidget, df: pd.DataFrame | None, raw: bool = False):
+    """把 DataFrame 填进表格：数值右对齐、列宽封顶 240px，空表则清空。"""
     table.clearContents()
     if df is None or df.empty:
         table.setRowCount(0)
         table.setColumnCount(0)
         return
-    df = df.copy()
     table.setColumnCount(len(df.columns))
     table.setRowCount(len(df))
     table.setHorizontalHeaderLabels([str(c) for c in df.columns])
-    table.horizontalHeader().setVisible(True)
-    table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+    header = table.horizontalHeader()
+    header.setVisible(True)
+    header.setSectionResizeMode(QHeaderView.Interactive)
     table.verticalHeader().setDefaultSectionSize(26)
-    for i, (_, row) in enumerate(df.iterrows()):
-        for j, v in enumerate(row.values):
-            if isinstance(v, float):
-                txt = f"{v:,.4g}" if np.isfinite(v) else "—"
-            elif isinstance(v, (pd.Timestamp,)):
-                txt = v.strftime("%Y-%m-%d")
-            elif v is None or (isinstance(v, float) and not np.isfinite(v)):
-                txt = "—"
-            else:
-                txt = str(v)
+    values = df.to_numpy()
+    for i in range(len(df)):
+        for j, v in enumerate(values[i]):
+            txt = _cell_text(v, raw)
             item = QTableWidgetItem(txt)
             item.setToolTip(txt)
             if j == 0 or isinstance(v, (int, float, np.integer, np.floating)):
@@ -68,23 +68,64 @@ def fill_table(table: QTableWidget, df: pd.DataFrame, highlight_col: str | None 
         table.setColumnWidth(j, min(table.columnWidth(j), 240))
 
 
+class SearchWorker(QThread):
+    """在后台线程里跑方程搜索 + 逐步回归，结果通过信号回到界面线程。"""
+
+    done = Signal(object)
+    failed = Signal(str)
+    stage = Signal(str)
+
+    def __init__(self, ds, y_col: str, x_cols: list[str], min_r2: float, top: int, token: int, parent=None):
+        super().__init__(parent)
+        self.ds = ds
+        self.y_col = y_col
+        self.x_cols = list(x_cols)
+        self.min_r2 = min_r2
+        self.top = top
+        self.token = token
+
+    def run(self):
+        try:
+            self.stage.emit("剔除与标签等价的列…")
+            keep, clones = mdl.drop_target_clones(self.ds, self.y_col, self.x_cols)
+            self.stage.emit("搜索候选方程…")
+            results = mdl.search_equations(
+                self.ds, self.y_col, self.x_cols, min_r2=self.min_r2, top=self.top
+            )
+            self.stage.emit("逐步回归…")
+            steps = mdl.forward_selection(self.ds, self.y_col, keep, max_vars=min(5, len(keep)))
+            self.done.emit((self.y_col, self.x_cols, keep, clones, results, steps, self.token))
+        except Exception as e:  # 后台异常必须回到界面，否则用户只看到进度条消失
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
 class BaseTab(QWidget):
     explain = Signal(str)
     changed = Signal()
+    busy = Signal(str)
+    ready = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.ds = None
+        self.ds: dsio.Dataset | None = None
 
-    def set_dataset(self, ds):
+    def set_dataset(self, ds: dsio.Dataset):
         self.ds = ds
         self.on_dataset()
 
     def on_dataset(self):
-        pass
+        """数据切换后的刷新钩子，子类按需覆写。"""
 
     def note(self, text: str):
         self.explain.emit(text)
+
+    def begin_busy(self, text: str):
+        """通知主窗口显示"正在生图"进度条；同步绘图前先让进度条画出来。"""
+        self.busy.emit(text)
+        QApplication.processEvents()
+
+    def end_busy(self):
+        self.ready.emit()
 
 
 # ================= 1. 数据总览 =================
@@ -98,10 +139,32 @@ class OverviewTab(BaseTab):
         self.info_label = HLabel("尚未加载数据。点击左上角「打开数据」选择 CSV / Excel 文件。")
         lay.addWidget(self.info_label)
 
+        self.tabs = QTabWidget()
         self.table = QTableWidget()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().hide()
-        lay.addWidget(self.table, 1)
+        dict_page = QWidget()
+        dl = QVBoxLayout(dict_page)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.addWidget(self.table)
+        self.tabs.addTab(dict_page, "数据字典")
+
+        self.preview_table = QTableWidget()
+        self.preview_table.setEditTriggers(
+            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        )
+        self.preview_table.verticalHeader().hide()
+        self._filling_preview = False
+        self._preview_index: list = []
+        self.preview_table.itemChanged.connect(self._on_preview_edit)
+        prev_page = QWidget()
+        pv = QVBoxLayout(prev_page)
+        pv.setContentsMargins(0, 0, 0, 0)
+        self.preview_hint = HLabel("加载数据后显示前 200 行原始记录")
+        pv.addWidget(self.preview_hint)
+        pv.addWidget(self.preview_table, 1)
+        self.tabs.addTab(prev_page, "数据预览")
+        lay.addWidget(self.tabs, 1)
 
         frow = QHBoxLayout()
         self.preview_btn = QPushButton("生成分布总览图")
@@ -120,14 +183,62 @@ class OverviewTab(BaseTab):
             + ("<br><span style='color:#b45309'>⚠ " + "；".join(self.ds.warnings) + "</span>" if self.ds.warnings else "")
         )
         fill_table(self.table, self.ds.summary_frame())
+        head = self.ds.df.head(200)
+        self._filling_preview = True
+        try:
+            fill_table(self.preview_table, head, raw=True)
+            self._preview_index = list(head.index)
+        finally:
+            self._filling_preview = False
+        self.preview_hint.setText(
+            f"显示前 {len(head):,} 行 / 共 {len(self.ds.df):,} 行、{self.ds.df.shape[1]} 列；"
+            "双击单元格可直接改值（只对前 200 行生效），其余数据请用导出/外部工具处理。"
+        )
+        self.tabs.setCurrentIndex(0)
+        self.preview_plot.clear()
         self.note("数据字典由列类型自动推断得到，未假设任何列名。时间列用于趋势与时间段对比，类别列用于分组对比。")
+
+    def _on_preview_edit(self, item):
+        """预览表里改一个单元格 → 写回 Dataset，并更新该列的缺失/取值数。"""
+        if self._filling_preview or self.ds is None:
+            return
+        row, col_idx = item.row(), item.column()
+        header = self.preview_table.horizontalHeaderItem(col_idx)
+        if header is None or row >= len(self._preview_index):
+            return
+        name = header.text()
+        if name not in self.ds.df.columns:
+            return
+        index = self._preview_index[row]
+        old = self.ds.df.at[index, name]
+        try:
+            _, value = edit_core.write_cell(self.ds, index, name, item.text())
+        except (ValueError, TypeError) as e:
+            self._filling_preview = True
+            item.setText(_cell_text(old, raw=True))
+            self._filling_preview = False
+            self.explain.emit(f"<span style='color:#b91c1c'>无法修改：{e}</span>")
+            return
+
+        self._filling_preview = True
+        item.setText(_cell_text(value, raw=True))
+        self._filling_preview = False
+        self.changed.emit()
+        self.explain.emit(
+            f"已修改第 {index + 1} 行「{name}」。只支持改预览里的前 200 行；"
+            "其他页签的图/表需要重新生成才会用到新值。"
+        )
 
     def _preview(self):
         if self.ds is None:
             return
-        kinds = {c: self.ds.info(c).kind for c in self.ds.names}
-        self.preview_plot.show_figure(plt_.plot_overview(self.ds.df, kinds))
-        self.explain.emit("右上为类别构成，右下为相关矩阵；相关矩阵是回归建模时挑选自变量的第一手线索。")
+        self.begin_busy("正在生成总览图…")
+        try:
+            kinds = {c: self.ds.info(c).kind for c in self.ds.names}
+            self.preview_plot.show_figure(plt_.plot_overview(self.ds.df, kinds))
+            self.explain.emit("右上为类别构成，右下为相关矩阵；相关矩阵是回归建模时挑选自变量的第一手线索。")
+        finally:
+            self.end_busy()
 
 
 # ================= 2. 单变量观察 =================
@@ -140,10 +251,10 @@ class ObserverTab(BaseTab):
 
         bar = QHBoxLayout()
         bar.addWidget(QLabel("变量"))
-        self.col = ColumnCombo(("numeric",))
+        self.col = ColumnCombo((KIND_NUMERIC,))
         bar.addWidget(self.col)
         bar.addWidget(QLabel("时间轴"))
-        self.xcol = ColumnCombo(("datetime", "numeric"))
+        self.xcol = ColumnCombo((KIND_DATETIME, KIND_NUMERIC))
         bar.addWidget(self.xcol)
         self.run = QPushButton("绘制")
         bar.addWidget(self.run)
@@ -203,31 +314,62 @@ class ObserverTab(BaseTab):
     def on_dataset(self):
         self.col.load(self.ds, prefer=(self.ds.numeric_cols[0] if self.ds.numeric_cols else None))
         self.xcol.load(self.ds, prefer=self.ds.index_col)
+        self._clear_view()
+
+    def _clear_view(self):
+        """换数据集时清掉旧图与旧表，避免与当前数据对不上。"""
+        fill_table(self.stat_table, None)
+        fill_table(self.out_table, None)
+        self.trend_plot.clear()
+        self.dist_plot.clear()
 
     def refresh(self):
         if self.ds is None or not self.col.currentText():
             return
         col = self.col.currentText()
-        s = pd.to_numeric(self.ds.df[col], errors="coerce")
-        res = st.detect_outliers(self.ds, col, self.method.currentText(), self.sens.value() / 100)
-        desc = st.describe(self.ds, col)
-        fill_table(self.stat_table, pd.DataFrame(list(desc.items()), columns=["指标", "数值"]))
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        self.begin_busy("正在计算异常值并绘图…")
+        QApplication.processEvents()
+        try:
+            s = pd.to_numeric(self.ds.df[col], errors="coerce")
+            if s.dropna().empty:
+                self.trend_plot.clear()
+                self.dist_plot.clear()
+                fill_table(self.stat_table, None)
+                fill_table(self.out_table, None)
+                self.explain.emit(f"<b>{col}</b> 没有有效数值，无法做描述统计与异常判定。")
+                return
+            res = st.detect_outliers(self.ds, col, self.method.currentText(), self.sens.value() / 100)
+            desc = st.describe(self.ds, col)
+            fill_table(self.stat_table, pd.DataFrame(list(desc.items()), columns=["指标", "数值"]))
 
-        xname = self.xcol.currentText()
-        is_time = bool(xname) and self.ds.info(xname).kind == "datetime"
-        x = self.ds.df[xname] if xname else pd.Series(np.arange(len(s)))
-        band = st.rolling(self.ds, col, self.win_spin.value(), x=x)
-        self.trend_plot.show_figure(plt_.plot_trend(band["x"], band, col, is_time, res.mask, "变化情况"))
-        self.dist_plot.show_figure(plt_.plot_distribution(s, col, res.bounds, desc))
-        tbl = st.outlier_table(self.ds, col, res)
-        fill_table(self.out_table, tbl)
-        self.explain.emit(
-            f"<b>{col}</b> 用「{self.method.currentText()}」判出 <b>{res.count}</b> 个异常点（占 {res.ratio:.1%}），"
-            f"判据区间 [{res.bounds[0]:.4g}, {res.bounds[1]:.4g}]。{res.detail}<br>"
-            f"极差 {desc.get('极差', float('nan')):.4g}，中间 50% 落在 IQR [{desc.get('Q1', 0):.4g}, {desc.get('Q3', 0):.4g}]，"
-            f"偏度 {desc.get('偏度', 0):.2f}（{'右偏' if desc.get('偏度', 0) > 0.5 else '左偏' if desc.get('偏度', 0) < -0.5 else '近似对称'}）。"
-            + "<br>提示：明显偏态时优先用 IQR/MAD，3σ 会误判。"
-        )
+            xname = self.xcol.currentText()
+            is_time = bool(xname) and self.ds.info(xname).kind == KIND_DATETIME
+            x = self.ds.df[xname] if xname else pd.Series(np.arange(len(s)), index=self.ds.df.index)
+            if st.is_discrete(self.ds.df[col]):
+                self.trend_plot.show_figure(plt_.plot_value_counts(s, col, res.bounds))
+                self.dist_plot.show_figure(plt_.plot_discrete_sequence(x, s, col, is_time, res.mask))
+                extra = (
+                    f"<br>该列只有 {int(s.dropna().nunique())} 种整数取值，"
+                    "所以用「取值频数 + 按行序跳动」展示；连续趋势与 ±2σ 带对离散列没有意义，异常判据仅作参考。"
+                )
+            else:
+                band = st.rolling(self.ds, col, self.win_spin.value(), x=x)
+                self.trend_plot.show_figure(plt_.plot_trend(band["x"], band, col, is_time, res.mask, "变化情况"))
+                self.dist_plot.show_figure(plt_.plot_distribution(s, col, res.bounds, desc))
+                extra = "<br>提示：明显偏态时优先用 IQR/MAD，3σ 会误判。"
+            tbl = st.outlier_table(self.ds, col, res)
+            fill_table(self.out_table, tbl)
+            self.explain.emit(
+                f"<b>{col}</b> 用「{self.method.currentText()}」判出 <b>{res.count}</b> 个异常点（占 {res.ratio:.1%}），"
+                f"判据区间 [{res.bounds[0]:.4g}, {res.bounds[1]:.4g}]。{res.detail}<br>"
+                f"极差 {desc.get('极差', float('nan')):.4g}，中间 50% 落在 IQR [{desc.get('Q1', 0):.4g}, {desc.get('Q3', 0):.4g}]，"
+                f"偏度 {desc.get('偏度', 0):.2f}（{'右偏' if desc.get('偏度', 0) > 0.5 else '左偏' if desc.get('偏度', 0) < -0.5 else '近似对称'}）。"
+                + extra
+            )
+        finally:
+            self.end_busy()
+            QApplication.restoreOverrideCursor()
 
 
 # ================= 3. 对比分析 =================
@@ -259,15 +401,14 @@ class ComparatorTab(BaseTab):
         self.mode_group.buttonClicked.connect(self._switch)
 
         # 参数区
-        params = QHBoxLayout()
-        self.ycol = ColumnCombo(("numeric",))
-        self.bycol = ColumnCombo(("category", "boolean"))
+        self.ycol = ColumnCombo((KIND_NUMERIC,))
+        self.bycol = ColumnCombo((KIND_CATEGORY, KIND_BOOLEAN))
         self.kind = QComboBox()
         self.kind.addItems(["箱线图", "小提琴图", "均值±标准差"])
-        self.colsel = MultiColumnList(("numeric",))
+        self.colsel = MultiColumnList((KIND_NUMERIC,))
         self.colsel.setFixedWidth(180)
         self.colsel.setFixedHeight(64)
-        self.timecol = ColumnCombo(("datetime",))
+        self.timecol = ColumnCombo((KIND_DATETIME,))
         self.freq = QComboBox()
         self.freq.addItems(["D 按日", "W 按周", "M 按月", "Q 按季"])
         self.periodmode = QComboBox()
@@ -294,7 +435,7 @@ class ComparatorTab(BaseTab):
         cl.addWidget(QLabel("归一化"))
         cl.addWidget(self.norm)
         cl.addWidget(QLabel("横轴"))
-        self.xcol2 = ColumnCombo(("datetime", "numeric"))
+        self.xcol2 = ColumnCombo((KIND_DATETIME, KIND_NUMERIC))
         cl.addWidget(self.xcol2)
         cl.addStretch(1)
 
@@ -302,7 +443,7 @@ class ComparatorTab(BaseTab):
         pl = QHBoxLayout(self.p_group)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.addWidget(QLabel("指标"))
-        self.ycol2 = ColumnCombo(("numeric",))
+        self.ycol2 = ColumnCombo((KIND_NUMERIC,))
         pl.addWidget(self.ycol2)
         pl.addWidget(QLabel("时间列"))
         pl.addWidget(self.timecol)
@@ -345,6 +486,9 @@ class ComparatorTab(BaseTab):
         self.g_group.setVisible(m == "group")
         self.c_group.setVisible(m == "columns")
         self.p_group.setVisible(m == "period")
+        # 切模式时顺手重算，否则界面显示的是上一种模式的旧结果
+        if self.ds is not None:
+            self.refresh()
 
     def on_dataset(self):
         first_num = self.ds.numeric_cols[0] if self.ds.numeric_cols else None
@@ -354,15 +498,12 @@ class ComparatorTab(BaseTab):
             c.load(self.ds, prefer=first_dt if c is self.xcol2 else first_num)
         self.bycol.load(self.ds, prefer=first_cat)
         self.timecol.load(self.ds, prefer=first_dt)
-        self.colsel.load(self.ds, exclude=None)
+        self.colsel.load(self.ds)
         # 默认勾选前 4 个数值列，避免进来是空的
-        wanted = set(self.ds.numeric_cols[:4])
-        items = self.colsel._list.items_widget
-        for i in range(items.count()):
-            it = items.item(i)
-            from PySide6.QtCore import Qt as _Qt
-
-            it.setCheckState(_Qt.Checked if it.text() in wanted else _Qt.Unchecked)
+        self.colsel.set_checked(self.ds.numeric_cols[:4])
+        fill_table(self.table, None)
+        self.plot.clear()
+        self.test_lbl.setText("选择参数后点「对比」生成结果。")
 
     def refresh(self):
         if self.ds is None:
@@ -373,17 +514,35 @@ class ComparatorTab(BaseTab):
             if not col or not by:
                 return
             kind = {"箱线图": "box", "小提琴图": "violin", "均值±标准差": "bar"}[self.kind.currentText()]
-            self.plot.show_figure(plt_.plot_group_compare(self.ds.df, col, by, kind))
+            self.begin_busy("正在生成分组对比图…")
+            try:
+                self.plot.show_figure(plt_.plot_group_compare(self.ds.df, col, by, kind))
+            finally:
+                self.end_busy()
             tbl = st.group_compare(self.ds, col, by)
             fill_table(self.table, tbl)
             t = st.group_test(self.ds, col, by)
             if t.get("method") == "—":
                 self.test_lbl.setText(f"<b>{t.get('reason','')}</b>")
             else:
+                eff = t.get("effect") or {}
+                eff_val = float(eff.get("value", float("nan")))
+                eff_txt = f"　{eff['label']}={eff_val:.3f}" if eff and np.isfinite(eff_val) else ""
+                ph = t.get("posthoc") or []
+                if ph:
+                    sig = [x for x in ph if x["significant"]]
+                    if sig:
+                        detail = "；".join(f"{x['pair']}（p校正={x['p_adj']:.3g}）" for x in sig[:4])
+                        ph_txt = f"<br>事后两两比较（{ph[0]['method']}）显著：{detail}"
+                    else:
+                        ph_txt = f"<br>事后两两比较（{ph[0]['method']}）：两两之间均无显著差异"
+                else:
+                    ph_txt = ""
                 self.test_lbl.setText(
                     f"<b>{t['method']}</b>　统计量={t['statistic']:.3f}，<b>p={t['p_value']:.4g}</b>"
-                    f"{'　→ 差异显著' if t['significant'] else '　→ 差异不显著'}<br>"
+                    f"{'　→ 差异显著' if t['significant'] else '　→ 差异不显著'}{eff_txt}<br>"
                     f"（正态假设{'满足' if t['normal_assumption'] else '不满足，已改用非参数检验'}）<br>{t['conclusion']}"
+                    + ph_txt
                 )
         elif m == "columns":
             cols = self.colsel.selected()
@@ -392,8 +551,12 @@ class ComparatorTab(BaseTab):
                 return
             xname = self.xcol2.currentText()
             x = self.ds.df[xname] if xname else None
-            is_time = bool(xname) and self.ds.info(xname).kind == "datetime"
-            self.plot.show_figure(plt_.plot_column_compare(self.ds.df, cols, x, is_time, self.norm.currentText()))
+            is_time = bool(xname) and self.ds.info(xname).kind == KIND_DATETIME
+            self.begin_busy("正在生成多列对比图…")
+            try:
+                self.plot.show_figure(plt_.plot_column_compare(self.ds.df, cols, x, is_time, self.norm.currentText()))
+            finally:
+                self.end_busy()
             fill_table(self.table, st.correlation(self.ds, cols))
             self.test_lbl.setText(
                 f"勾选 {len(cols)} 列：上图保留原始量级，中图用 {self.norm.currentText()} 归一化后比较形态；"
@@ -407,8 +570,15 @@ class ComparatorTab(BaseTab):
             freq = self.freq.currentText().split()[0]
             mode = self.periodmode.currentText()
             pc = st.period_compare(self.ds, col, tc, freq, mode)
-            self.plot.show_figure(plt_.plot_period_compare(pc, col, mode))
-            fill_table(self.table, pc.assign(period=lambda d: d["period"].astype(str)).drop(columns=["period"]).head(60))
+            self.begin_busy("正在生成时段对比图…")
+            try:
+                self.plot.show_figure(plt_.plot_period_compare(pc, col, mode))
+            finally:
+                self.end_busy()
+            # 期间列必须保留并放在第一列，否则表里看不出每一行对应哪个月/季
+            period_txt = pd.to_datetime(pc["period"]).dt.strftime("%Y-%m-%d")
+            tbl = pc.assign(期间=period_txt).drop(columns=["period"])
+            fill_table(self.table, tbl[["期间"] + [c for c in tbl.columns if c != "期间"]].head(60))
             up = int((pc["变化率"] > 0).sum())
             self.test_lbl.setText(
                 f"按 {self.freq.currentText()} 聚合后共 {len(pc)} 期，{up} 期上升、{len(pc)-up} 期下降；"
@@ -418,6 +588,10 @@ class ComparatorTab(BaseTab):
 
 # ================= 4. 回归建模 =================
 class ModelerTab(BaseTab):
+    """回归建模页。`searched` 在每次搜索完成后发出，供主窗口写分析日志。"""
+
+    searched = Signal(str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         root = QVBoxLayout(self)
@@ -426,7 +600,7 @@ class ModelerTab(BaseTab):
 
         bar = QHBoxLayout()
         bar.addWidget(QLabel("因变量 y"))
-        self.y = ColumnCombo(("numeric",))
+        self.y = ColumnCombo((KIND_NUMERIC,))
         bar.addWidget(self.y)
         bar.addWidget(QLabel("自变量池（下方勾选，含类别列）"))
         bar.addWidget(QLabel("R² 门槛"))
@@ -443,6 +617,13 @@ class ModelerTab(BaseTab):
         self.go = QPushButton("生成关系方程")
         self.go.setObjectName("Primary")
         bar.addStretch(1)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setFixedWidth(150)
+        self.progress.setTextVisible(True)
+        self.progress.setFormat("搜索中…")
+        self.progress.setVisible(False)
+        bar.addWidget(self.progress)
         bar.addWidget(self.go)
         root.addLayout(bar)
 
@@ -450,8 +631,11 @@ class ModelerTab(BaseTab):
 
         # 第一栏：自变量池
         pool = Card("自变量池（可含类别列）")
-        self.vars = MultiColumnList(("numeric", "category", "boolean"))
+        self.vars = MultiColumnList((KIND_NUMERIC, KIND_CATEGORY, KIND_BOOLEAN))
+        self.sel_count = HLabel("已选 0 / 0 个变量")
+        pool.add(self.sel_count)
         pool.add(self.vars)
+        self.vars.changed.connect(self._update_sel_count)
         prow = QHBoxLayout()
         b1 = QPushButton("全选")
         b2 = QPushButton("清空")
@@ -461,7 +645,7 @@ class ModelerTab(BaseTab):
         prow.addWidget(b2)
         prow.addStretch(1)
         pool.addLayout(prow)
-        pool.add(HLabel("类别列会自动做独热编码进入方程，系数读作「相对参照组的差异」。"))
+        pool.add(HLabel("类别列会自动做独热编码进入方程，系数读作「相对参照组的差异」。点击整行即可勾选/取消；后台搜索期间变量池会暂时锁定。"))
 
         # 第二栏：方程清单 + 相关性 / 逐步选择
         mid = QSplitter(Qt.Vertical)
@@ -521,43 +705,149 @@ class ModelerTab(BaseTab):
         split.setSizes([200, 380, 660])
         root.addWidget(split, 1)
 
-        self.go.clicked.connect(self.refresh)
+        self.go.clicked.connect(self._start_search)
         self.eq_table.currentCellChanged.connect(self._show_model)
         self.view.currentIndexChanged.connect(self._rerender_view)
-        self.y.currentIndexChanged.connect(lambda: self.vars.load(self.ds, exclude=self.y.currentText()))
         self.results: list[mdl.ModelResult] = []
+        self._worker: SearchWorker | None = None
+        self._search_token = 0
+        self.y.currentIndexChanged.connect(self._on_target_changed)
 
     def on_dataset(self):
+        self._search_token += 1
+        self._set_busy(False)
+        self._clear_results()
         targets = [c for c in self.ds.numeric_cols] + [c for c in self.ds.binary_cols if c not in self.ds.numeric_cols]
         first = targets[0] if targets else None
         self.y.load_specific(self.ds, targets, prefer=first)
         self.vars.load(self.ds, exclude=first)
-        # 默认勾选相关度最高的几个自变量
-        if first and self.ds.info(first).is_numeric:
-            try:
-                cr = mdl.correlations_for(self.ds, first, [c for c in self.ds.numeric_cols if c != first])
-                self._precheck(cr["自变量"].head(4).tolist())
-            except Exception:
-                pass
+        self._auto_check(first)
+
+    def _update_sel_count(self):
+        total = len(self.vars._list.checkboxes())
+        self.sel_count.setText(f"已选 {len(self.vars.selected())} / {total} 个变量")
+
+    def _auto_check(self, y: str | None):
+        """默认勾选与因变量相关度最高的几个数值列；算不出来就取前 4 个数值列。"""
+        if not y or self.ds is None:
+            return
+        numeric = [c for c in self.ds.numeric_cols if c != y and c in self.ds.model_pool]
+        names: list[str] = []
+        try:
+            cr = mdl.correlations_for(self.ds, y, numeric)
+            if not cr.empty:
+                names = cr["自变量"].head(4).tolist()
+        except Exception:
+            names = []
+        if not names:
+            names = numeric[:4]
+        self.vars.set_checked(names)
 
     def _precheck(self, names: list[str]):
-        for i in range(self.vars._list.items_widget.count()):
-            it = self.vars._list.items_widget.item(i)
-            it.setCheckState(Qt.Checked if it.text() in names else Qt.Unchecked)
+        self.vars.set_checked(names)
+
+    def _clear_results(self):
+        """清空上一组方程、参数表与图，避免它们挂在新因变量/新数据集下面。"""
+        self.results = []
+        for table in (self.eq_table, self.corr_table, self.step_table, self.param_table):
+            fill_table(table, None)
+        self.fit_plot.clear()
+        self.val_plot.clear()
+
+    def _on_target_changed(self):
+        self._search_token += 1
+        self.vars.load(self.ds, exclude=self.y.currentText())
+        self._auto_check(self.y.currentText())
+        self._clear_results()
+        if self.ds is not None:
+            self.explain.emit("因变量已切换。勾选自变量后点「生成关系方程」。")
 
     def refresh(self):
+        """同步搜索：自检脚本、记事本式调用走这里，保证调用返回时结果已就绪。"""
         if self.ds is None:
             return
         y = self.y.currentText()
         xs = self.vars.selected()
         if not y or not xs:
+            self._clear_results()
             self.explain.emit("请指定一个因变量，并至少勾选一个自变量。")
             return
-        keep, clones = mdl.drop_target_clones(self.ds, y, xs)
+        self._search_token += 1
+        self.explain.emit("正在搜索候选方程…（变量多时约需几秒）")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.processEvents()
+        try:
+            keep, clones = mdl.drop_target_clones(self.ds, y, xs)
+            results = mdl.search_equations(self.ds, y, xs, min_r2=self.minr2.value(), top=self.top.value())
+            steps = mdl.forward_selection(self.ds, y, keep, max_vars=min(5, len(keep)))
+            self._render(y, xs, keep, clones, results, steps)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _start_search(self):
+        """按钮入口：方程搜索放到后台线程，界面不再整段卡住。"""
+        if self.ds is None:
+            return
+        if self._worker is not None and self._worker.isRunning():
+            self.explain.emit("上一个搜索仍在进行，请稍候…")
+            return
+        y = self.y.currentText()
+        xs = self.vars.selected()
+        if not y or not xs:
+            self._clear_results()
+            self.explain.emit("请指定一个因变量，并至少勾选一个自变量。")
+            return
+        self._search_token += 1
+        self._clear_results()
+        self.explain.emit("正在后台搜索候选方程…")
+        self._set_busy(True)
+        worker = SearchWorker(self.ds, y, xs, self.minr2.value(), self.top.value(), self._search_token)
+        worker.stage.connect(self._on_search_stage)
+        worker.done.connect(self._on_search_done)
+        worker.failed.connect(self._on_search_failed)
+        worker.finished.connect(self._on_worker_finished)
+        self._worker = worker
+        worker.start()
+
+    def _set_busy(self, busy: bool):
+        self.progress.setVisible(busy)
+        self.go.setEnabled(not busy)
+        self.y.setEnabled(not busy)
+        self.vars.setEnabled(not busy)
+        self.minr2.setEnabled(not busy)
+        self.top.setEnabled(not busy)
+
+    def _on_search_stage(self, text: str):
+        self.progress.setFormat(text)
+        self.explain.emit(f"⏳ {text}")
+
+    def _on_search_done(self, payload):
+        y, xs, keep, clones, results, steps, token = payload
+        if token != self._search_token:
+            return  # 数据或参数已经变了，丢弃过期结果
+        self._render(y, xs, keep, clones, results, steps)
+
+    def _on_search_failed(self, message: str):
+        self._clear_results()
+        self.explain.emit(f"<span style='color:#b91c1c'>搜索失败：{message}</span>")
+
+    def _on_worker_finished(self):
+        self._set_busy(False)
+        worker = self._worker
+        self._worker = None
+        if worker is not None:
+            worker.deleteLater()
+
+    def shutdown(self):
+        """窗口关闭时等后台线程结束，避免 QThread destroyed while running。"""
+        worker = self._worker
+        if worker is not None and worker.isRunning():
+            worker.wait(10000)
+
+    def _render(self, y, xs, keep, clones, results, steps):
         cr = mdl.correlations_for(self.ds, y, keep)
         fill_table(self.corr_table, cr)
 
-        results = mdl.search_equations(self.ds, y, xs, min_r2=self.minr2.value(), top=self.top.value())
         self.results = results
         rows = []
         for m in results:
@@ -568,7 +858,6 @@ class ModelerTab(BaseTab):
         if results:
             self.eq_table.setCurrentCell(0, 0)
 
-        steps = mdl.forward_selection(self.ds, y, keep, max_vars=min(5, len(keep)))
         if steps:
             st_tbl = pd.DataFrame(
                 {
@@ -592,14 +881,18 @@ class ModelerTab(BaseTab):
             metric_txt = f"<br>最优：<b>{best.equation}</b>（{pairs}）"
         self.explain.emit(
             f"因变量 <b>{y}</b> 判定为{'<b>二分类</b>，改用 Logistic 回归（极大似然 + Newton-Raphson）' if is_logit else '连续变量，使用最小二乘'}。<br>"
-            f"自变量 {len(xs)} 个，测试了 {len(keep) * (len(mdl.SINGLE_FAMILIES) if not is_logit else 1)} 个单变量模型与 "
-            f"{len(keep)*(len(keep)-1)//2} 个二元模型，输出 {len(results)} 个候选方程。"
+            f"自变量 {len(xs)} 个：单变量按模型族枚举，二元组合在与因变量关联最强的 "
+            f"{min(len(keep), mdl.MAX_PAIR_VARS)} 个变量内搜索（避免组合爆炸），输出 {len(results)} 个候选方程。"
             + metric_txt
-            + (f"<br><span style='color:#b45309'>⚠ 已自动剔除与因变量几乎等价的列（重复标签/派生列，进模型会得到假完美结果）："
-               + "、".join(clones[:5]) + "</span>" if clones else "")
+            + (
+                "<br><span style='color:#b45309'>⚠ 已自动剔除与因变量几乎等价的列（重复标签/派生列，进模型会得到假完美结果）："
+                + "、".join(clones[:5]) + "</span>"
+                if clones else ""
+            )
             + ("<br>排序依据交叉验证 AUC 与伪 R²；AIC/BIC 用于在拟合度与复杂度之间取舍。" if is_logit else
                "<br>排序综合原始尺度 R²、交叉验证 R²、残差正态性与参数个数；对数/幂模型已做 smearing 校正，R² 可与线性模型直接比较。")
         )
+        self.searched.emit(f"y={y}，{len(results)} 个方程" + (f"，最优：{best.equation}" if best else ""))
 
     def _show_model(self, row, *_):
         if not self.results or row < 0 or row >= len(self.results):
@@ -609,18 +902,24 @@ class ModelerTab(BaseTab):
         x_col = next((c for c in m.predictors if self.ds.info(c).is_numeric), m.predictors[0])
         self._last_model = m
         clip_note = ""
-        if m.kind == "logit" and m.curve is None:
-            self.fit_plot.show_figure(plt_.plot_odds(m))
-        else:
-            fig = plt_.plot_fit(m, frame, x_col, m.target, view=self._view_key())
-            clip_note = getattr(fig, "clipped_note", "")
-            self.fit_plot.show_figure(fig)
-        self.val_plot.show_figure(
-            plt_.plot_logit_validation(m) if m.kind == "logit" else plt_.plot_validation(m)
-        )
+        self.begin_busy("正在绘制模型图…")
+        try:
+            if m.kind == "logit" and m.curve is None:
+                self.fit_plot.show_figure(plt_.plot_odds(m))
+            else:
+                fig = plt_.plot_fit(m, frame, x_col, m.target, view=self._view_key())
+                clip_note = getattr(fig, "clipped_note", "")
+                self.fit_plot.show_figure(fig)
+            self.val_plot.show_figure(
+                plt_.plot_logit_validation(m) if m.kind == "logit" else plt_.plot_validation(m)
+            )
+        finally:
+            self.end_busy()
         params = m.equation_frame()
         if m.kind == "logit" and not params.empty:
-            params = params.assign(**{"优势比 OR": np.exp(params["系数"])})
+            # OR 用未四舍五入的原始系数算，避免 exp(四舍五入后系数) 的偏差
+            odds = {c.term: float(np.exp(c.value)) for c in m.coef}
+            params = params.assign(**{"优势比 OR": params["项"].map(odds)})
             params = params[["项", "系数", "标准误", "t 值", "p 值", "显著性", "优势比 OR"]].rename(
                 columns={"t 值": "z 值"}
             )

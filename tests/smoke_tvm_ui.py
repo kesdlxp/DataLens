@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import sys
 
+import _support  # noqa: F401,E402  Windows 控制台切 UTF-8，避免打印 ✓ 等符号时崩溃
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MPLBACKEND", "agg")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -122,6 +124,29 @@ def main() -> int:
     rep_text = win.explain_view.toPlainText()
     if "对数收益" not in rep_text:
         problems.append("未展示对数收益可加性检验")
+    if t.p_entity.count() < 2:
+        problems.append(f"分组后实体下拉框只有 {t.p_entity.count()} 个条目，应能切换个股")
+    else:
+        first = t.p_entity.currentText()
+        t.p_entity.setCurrentIndex(1)
+        t._run_returns()
+        app.processEvents()
+        if t.p_entity.currentText() == first:
+            problems.append("实体切换未生效")
+    # 「每年期数」必须真的参与年化，否则输入框形同虚设
+    if t.p_entity.count() > 1:
+        t.p_entity.setCurrentIndex(0)
+    t.p_ppy.setValue(252)
+    t._run_returns()
+    app.processEvents()
+    vol_252 = float(t.p_table.item(6, 1).text().replace(",", ""))
+    t.p_ppy.setValue(12)
+    t._run_returns()
+    app.processEvents()
+    vol_12 = float(t.p_table.item(6, 1).text().replace(",", ""))
+    expected_ratio = (12 / 252) ** 0.5  # 年化波动 = 周期波动 × √(每年期数)
+    if vol_252 <= 0 or abs(vol_12 / vol_252 - expected_ratio) > 0.01:
+        problems.append(f"每年期数未生效：252 期年化波动 {vol_252}，12 期 {vol_12}")
     win.grab().save(os.path.join(SHOTS, "06_returns.png"))
     # 换一份没有分组列的数据，确保不会崩
     win.load_path(CREDIT)

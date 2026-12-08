@@ -8,7 +8,6 @@ os.environ.setdefault("QT_API", "PySide6")
 
 
 def main() -> int:
-    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
     from .ui.shell import MainWindow

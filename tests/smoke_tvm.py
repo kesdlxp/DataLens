@@ -9,10 +9,11 @@ import os
 import sys
 from datetime import date
 
+import _support  # noqa: F401,E402  Windows 控制台切 UTF-8，避免打印 ✓ 等符号时崩溃
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
 
 from app.core import io as dsio  # noqa: E402
 from app.core import tvm  # noqa: E402

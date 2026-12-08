@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import glob
 import os
+import uuid
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -30,6 +31,9 @@ KIND_LABEL = {
     KIND_TEXT: "文本",
     KIND_IDENTIFIER: "标识",
 }
+
+_TRUE_TOKENS = {"1", "true", "是", "yes", "y", "t", "真"}
+_FALSE_TOKENS = {"0", "false", "否", "no", "n", "f", "假"}
 
 # 名称里出现这些词的数值列，几乎一定是由标签派生出来的（如朴素贝叶斯后验概率、
 # 模型预测值），进回归会造成标签泄漏，默认标红提示并排除出模型池。
@@ -62,6 +66,8 @@ class Dataset:
     warnings: list[str] = field(default_factory=list)
     index_col: Optional[str] = None
     group_col: Optional[str] = None
+    # 每次加载/派生都生成新 id，供模型结果缓存判断"是不是同一份数据"
+    uid: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     # ---------- 便捷访问 ----------
     @property
@@ -134,10 +140,73 @@ class Dataset:
                     "取值数": c.distinct,
                     "范围": rng,
                     "集中趋势": central,
-                    "备注": c.suspect,
+                    "备注": "；".join(x for x in (c.suspect, c.description) if x),
                 }
             )
         return pd.DataFrame(rows)
+
+    def touch(self) -> None:
+        """数据内容被就地修改后换一个 uid，让按"同一份数据"缓存的模型结果失效。"""
+        self.uid = uuid.uuid4().hex
+
+    def set_kind(self, name: str, kind: str) -> list[str]:
+        """手动覆盖某列的分析类型，返回给界面显示的提示。
+
+        只做类型转换与元信息更新，不增删行；转换后整列为空时抛 ValueError，
+        让界面提示"这列转不了"而不是悄悄变成一列空值。
+        """
+        if kind not in KIND_LABEL:
+            raise ValueError(f"未知的列类型：{kind}")
+        info = self.info(name)
+        if info.kind == kind:
+            return []
+        s = self.df[name]
+        notes: list[str] = []
+
+        if kind == KIND_NUMERIC:
+            if pd.api.types.is_datetime64_any_dtype(s):
+                raise ValueError("时间列不能直接改为数值；如需按时间建模，请先生成时序派生列")
+            try:
+                converted = pd.to_numeric(s, errors="coerce")
+            except (TypeError, ValueError) as e:
+                raise ValueError("这一列不能直接改为数值（时间列请先做派生或外部转换）") from e
+            lost = int(converted.isna().sum() - s.isna().sum())
+            if converted.notna().sum() == 0 and s.notna().sum() > 0:
+                raise ValueError("这一列没有能转换成数值的内容")
+            if lost > 0:
+                notes.append(f"{lost} 个无法解析的值已置为缺失")
+            self.df[name] = converted
+        elif kind == KIND_DATETIME:
+            converted = to_datetime_robust(s)
+            lost = int(converted.isna().sum() - s.isna().sum())
+            if converted.notna().sum() == 0 and s.notna().sum() > 0:
+                raise ValueError("这一列没有能转换成日期的内容")
+            if lost > 0:
+                notes.append(f"{lost} 个无法解析的值已置为缺失")
+            self.df[name] = converted
+        elif kind == KIND_BOOLEAN:
+            self.df[name] = _to_bool_series(s, notes)
+        else:  # category / text / identifier 都按字符串处理
+            self.df[name] = _as_clean_str(s)
+
+        new = self.df[name]
+        info.kind = kind
+        info.missing = int(new.isna().sum())
+        info.missing_ratio = info.missing / max(len(self.df), 1)
+        info.distinct = int(new.nunique(dropna=True))
+        info.original_dtype = str(new.dtype)
+        info.description = f"手动设为{KIND_LABEL[kind]}"
+        # 用户手动指定后不再按"编号/主键"自动排除，但标签泄漏的警告保留
+        info.suspect = ""
+        if any(h in name.lower() for h in LEAK_HINTS):
+            info.suspect = "由标签派生的概率/预测列，进回归会造成标签泄漏"
+        if self.index_col == name and kind != KIND_DATETIME:
+            self.index_col = None
+        if self.group_col == name and kind not in (KIND_CATEGORY, KIND_BOOLEAN, KIND_TEXT):
+            self.group_col = None
+        self.touch()
+        notes.append(f"「{name}」已改为{KIND_LABEL[kind]}")
+        return notes
 
 
 def _fmt(v) -> str:
@@ -178,7 +247,7 @@ def _classify(series: pd.Series) -> str:
             return KIND_TEXT
         if ss.nunique() / max(len(ss), 1) < 0.05 and ss.nunique() < 200:
             return KIND_CATEGORY
-        parsed = pd.to_datetime(ss.head(400), errors="coerce")
+        parsed = pd.to_datetime(ss.head(400), errors="coerce", format="mixed")
         if parsed.notna().mean() > 0.85:
             return KIND_DATETIME
         nums = pd.to_numeric(ss.head(400), errors="coerce")
@@ -222,94 +291,133 @@ def _read_table(path: str) -> pd.DataFrame:
     raise RuntimeError(f"无法解析该文件：{last_err}")
 
 
-def load_dataset(path: str) -> Dataset:
-    """加载任意 CSV/Excel/JSON，返回带元信息的 Dataset。"""
-    if not os.path.exists(path):
-        raise FileNotFoundError(path)
-    raw = _read_table(path)
+def _as_clean_str(s: pd.Series) -> pd.Series:
+    """类别/文本列统一成可读字符串，并把字面量缺失标记还原成真正的缺失值。"""
+    return s.astype(str).replace({"nan": pd.NA, "None": pd.NA, "<NA>": pd.NA})
+
+
+def _to_bool_series(s: pd.Series, notes: list[str]) -> pd.Series:
+    """把 1/0、是/否、true/false 等常见写法转成可空布尔列。"""
+    if pd.api.types.is_bool_dtype(s):
+        return s.astype("boolean")
+    if pd.api.types.is_numeric_dtype(s):
+        mapped = s.map(lambda v: True if v == 1 else False if v == 0 else pd.NA)
+    else:
+        text = s.astype(str).str.strip().str.lower()
+        mapped = text.map(lambda v: True if v in _TRUE_TOKENS else False if v in _FALSE_TOKENS else pd.NA)
+    unknown = int((mapped.isna() & s.notna()).sum())
+    if mapped.notna().sum() == 0 and s.notna().sum() > 0:
+        raise ValueError("这一列没有能识别的真假值（支持 1/0、是/否、true/false）")
+    if unknown:
+        notes.append(f"{unknown} 个无法识别的值已置为缺失")
+    return mapped.astype("boolean")
+
+
+def _infer_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[ColumnInfo], list[str]]:
+    """统一的列类型推断：规范化列名、丢弃全空列、还原数值/时间、标记可疑列。
+
+    `load_dataset` 与 `load_dataset_from_frame` 共用这一个入口，保证"从文件读"
+    和"从内存 DataFrame 来"两条路径产出的列元信息完全一致。
+    """
+    df = df.copy()
+    df.columns = [str(c).strip() for c in df.columns]
+
     warnings: list[str] = []
-
-    if raw.shape[0] == 0:
-        raise ValueError("文件读到了但没有数据行")
-
-    # 去掉全空列
-    empty_cols = [c for c in raw.columns if raw[c].isna().all()]
+    # 合并多个文件时，字段数不一致会补出整列空值（如某文件行尾多一个逗号），一并丢掉
+    empty_cols = [c for c in df.columns if df[c].isna().all()]
     if empty_cols:
-        raw = raw.drop(columns=empty_cols)
+        df = df.drop(columns=empty_cols)
         warnings.append(f"已忽略全空列：{', '.join(map(str, empty_cols))}")
 
-    # 统一列名为字符串
-    raw.columns = [str(c).strip() for c in raw.columns]
-
-    # 尝试把被读成字符串的数值/时间列转回原生类型
     columns: list[ColumnInfo] = []
-    n_rows = max(len(raw), 1)
-    for name in raw.columns:
-        s = raw[name]
-        kind = _classify(s)
-        if kind == KIND_NUMERIC and not pd.api.types.is_numeric_dtype(s):
-            s = pd.to_numeric(s, errors="coerce")
-            raw[name] = s
-        elif kind == KIND_DATETIME and not pd.api.types.is_datetime64_any_dtype(s):
-            raw[name] = to_datetime_robust(s)
-        elif kind in (KIND_CATEGORY, KIND_TEXT, KIND_IDENTIFIER):
-            if kind == KIND_CATEGORY or (kind == KIND_IDENTIFIER and not pd.api.types.is_numeric_dtype(s)):
-                raw[name] = s.astype(str).replace({"nan": pd.NA, "None": pd.NA})
-            s = raw[name]
-        missing = int(s.isna().sum())
-        low = name.lower()
+    n_rows = max(len(df), 1)
+    for name in df.columns:
+        kind = _classify(df[name])
+        if kind == KIND_NUMERIC and not pd.api.types.is_numeric_dtype(df[name]):
+            df[name] = pd.to_numeric(df[name], errors="coerce")
+        elif kind == KIND_DATETIME and not pd.api.types.is_datetime64_any_dtype(df[name]):
+            df[name] = to_datetime_robust(df[name])
+        elif kind in (KIND_CATEGORY, KIND_TEXT) or (
+            kind == KIND_IDENTIFIER and not pd.api.types.is_numeric_dtype(df[name])
+        ):
+            df[name] = _as_clean_str(df[name])
+
+        s = df[name]
+        low = str(name).lower()
         suspect = "由标签派生的概率/预测列，进回归会造成标签泄漏" if any(h in low for h in LEAK_HINTS) else ""
         if kind == KIND_IDENTIFIER:
             suspect = suspect or "取值几乎逐行唯一，判定为编号/主键，不作为分析变量"
+        missing = int(s.isna().sum())
         columns.append(
             ColumnInfo(
-                name=name,
+                name=str(name),
                 kind=kind,
-                original_dtype=str(raw[name].dtype),
+                original_dtype=str(s.dtype),
                 missing=missing,
                 missing_ratio=missing / n_rows,
-                distinct=int(raw[name].nunique(dropna=True)),
+                distinct=int(s.nunique(dropna=True)),
                 suspect=suspect,
             )
         )
 
     flagged = [c.name for c in columns if c.suspect]
     if flagged:
-        warnings.append("已自动排除的列：" + "、".join(flagged[:6]) + ("…" if len(flagged) > 6 else ""))
+        shown = "、".join(flagged[:6]) + ("…" if len(flagged) > 6 else "")
+        warnings.append("已自动排除的列：" + shown)
+    return df, columns, warnings
 
-    # 若恰好有一列时间且唯一递增，作为默认索引列
+
+def _default_index_col(columns: list[ColumnInfo]) -> Optional[str]:
+    """恰好只有一列时间时，默认把它当时间轴。"""
     dt_cols = [c.name for c in columns if c.kind == KIND_DATETIME]
-    index_col = dt_cols[0] if len(dt_cols) == 1 else None
+    return dt_cols[0] if len(dt_cols) == 1 else None
 
+
+def load_dataset(path: str) -> Dataset:
+    """加载任意 CSV/Excel/JSON，返回带元信息的 Dataset。"""
+    if not os.path.exists(path):
+        raise FileNotFoundError(path)
+    raw = _read_table(path)
+    if raw.shape[0] == 0:
+        raise ValueError("文件读到了但没有数据行")
+    df, columns, warnings = _infer_frame(raw)
     return Dataset(
-        df=raw,
+        df=df,
         columns=columns,
         source=os.path.abspath(path),
         warnings=warnings,
-        index_col=index_col,
+        index_col=_default_index_col(columns),
     )
 
 
-def load_folder(folder: str, pattern: str = "*.csv", group_col: str = "数据来源", max_files: int = 300) -> Dataset:
+DATA_FILE_PATTERNS = ("*.csv", "*.CSV", "*.xlsx", "*.XLSX", "*.xls", "*.XLS")
+MAX_FILE_BYTES = 200 * 1024 * 1024
+
+
+def _folder_files(folder: str, max_files: int) -> tuple[list[str], str]:
+    """列出目录下可读的数据文件；超过上限时等间隔抽样，并返回一句提示。"""
+    files: list[str] = []
+    for pat in DATA_FILE_PATTERNS:
+        files += glob.glob(os.path.join(folder, "**", pat), recursive=True)
+    files = sorted({f for f in files if os.path.isfile(f) and os.path.getsize(f) < MAX_FILE_BYTES})
+    if not files:
+        raise FileNotFoundError(f"目录里没有可读取的数据文件：{folder}")
+    if len(files) <= max_files:
+        return files, ""
+    step = int(np.ceil(len(files) / max_files))
+    kept = files[::step]
+    return kept, f"共 {len(files)} 个文件，按每 {step} 个抽 1 个载入 {len(kept)} 个"
+
+
+def load_folder(folder: str, group_col: str = "数据来源", max_files: int = 300) -> Dataset:
     """把同结构的多个文件（如按股票分文件的日线数据）合并成一个面板数据集。
 
     文件名（去掉扩展名）写进 group_col 列，作为分组对比与分组建模的键。
     文件数超过 max_files 时等间隔抽样，避免一次性把内存吃满。
     """
-    files: list[str] = []
-    for pat in ("*.csv", "*.CSV", "*.xlsx", "*.XLSX", "*.xls", "*.XLS"):
-        files += glob.glob(os.path.join(folder, "**", pat), recursive=True)
-    files = sorted(set(files))
-    files = [f for f in files if os.path.isfile(f) and os.path.getsize(f) < 200 * 1024 * 1024]
-    if not files:
-        raise FileNotFoundError(f"目录里没有可读取的数据文件：{folder}")
-    note_sample = ""
-    if len(files) > max_files:
-        step = int(np.ceil(len(files) / max_files))
-        note_sample = f"共 {len(files)} 个文件，按每 {step} 个抽 1 个载入 {len(files[::step])} 个"
-        files = files[::step]
+    files, note_sample = _folder_files(folder, max_files)
     frames = []
-    skipped = []
+    skipped: list[str] = []
     for f in files:
         try:
             one = _read_table(f)
@@ -320,14 +428,12 @@ def load_folder(folder: str, pattern: str = "*.csv", group_col: str = "数据来
         frames.append(one)
     if not frames:
         raise RuntimeError("所有文件都读取失败")
+
     big = pd.concat(frames, ignore_index=True, sort=False)
-    if skipped:
-        ds = load_dataset_from_frame(big, source=folder + f"（{len(frames)} 个文件）")
-        ds.group_col = group_col
-        ds.warnings.append(f"跳过无法读取的文件 {len(skipped)} 个")
-        return ds
     ds = load_dataset_from_frame(big, source=folder + f"（{len(frames)} 个文件）")
     ds.group_col = group_col
+    if skipped:
+        ds.warnings.append(f"跳过无法读取的文件 {len(skipped)} 个")
     if note_sample:
         ds.warnings.append(note_sample)
     return ds
@@ -335,60 +441,20 @@ def load_folder(folder: str, pattern: str = "*.csv", group_col: str = "数据来
 
 def load_dataset_from_frame(df: pd.DataFrame, source: str = "") -> Dataset:
     """对已经拿到的 DataFrame 走一遍与 load_dataset 相同的类型推断流程。"""
-    tmp = source if source.endswith(".csv") else os.path.join(os.getcwd(), "_inline_.csv")
-    holder = Dataset(df=df)
-    # 复用列推断逻辑：把 DataFrame 包一层临时对象再逐列分类
-    columns: list[ColumnInfo] = []
-    df = df.copy()
-    df.columns = [str(c).strip() for c in df.columns]
-    # 合并多个文件时，字段数不一致会补出整列空值（如某文件行尾多一个逗号），一并丢掉
-    empty_cols = [c for c in df.columns if df[c].isna().all()]
-    if empty_cols:
-        df = df.drop(columns=empty_cols)
-    n_rows = max(len(df), 1)
-    for name in df.columns:
-        s = df[name]
-        kind = _classify(s)
-        if kind == KIND_NUMERIC and not pd.api.types.is_numeric_dtype(s):
-            df[name] = pd.to_numeric(s, errors="coerce")
-        elif kind == KIND_DATETIME and not pd.api.types.is_datetime64_any_dtype(s):
-            df[name] = to_datetime_robust(s)
-        elif kind in (KIND_CATEGORY, KIND_TEXT) or (kind == KIND_IDENTIFIER and not pd.api.types.is_numeric_dtype(s)):
-            df[name] = df[name].astype(str).replace({"nan": pd.NA, "None": pd.NA})
-        s = df[name]
-        low = str(name).lower()
-        suspect = "由标签派生的概率/预测列，进回归会造成标签泄漏" if any(h in low for h in LEAK_HINTS) else ""
-        if kind == KIND_IDENTIFIER:
-            suspect = suspect or "取值几乎逐行唯一，判定为编号/主键，不作为分析变量"
-        columns.append(
-            ColumnInfo(
-                name=name,
-                kind=kind,
-                original_dtype=str(df[name].dtype),
-                missing=int(s.isna().sum()),
-                missing_ratio=int(s.isna().sum()) / n_rows,
-                distinct=int(df[name].nunique(dropna=True)),
-                suspect=suspect,
-            )
-        )
-    dt_cols = [c.name for c in columns if c.kind == KIND_DATETIME]
-    holder.df = df
-    holder.columns = columns
-    holder.source = source
-    holder.index_col = dt_cols[0] if len(dt_cols) == 1 else None
-    holder.warnings = holder.warnings or []
-    flagged = [c.name for c in columns if c.suspect]
-    if flagged:
-        holder.warnings.append("已自动排除的列：" + "、".join(flagged[:6]))
-    if empty_cols:
-        holder.warnings.append(f"已忽略整列为空的列 {len(empty_cols)} 个：{', '.join(map(str, empty_cols[:4]))}")
-    return holder
+    df, columns, warnings = _infer_frame(df)
+    return Dataset(
+        df=df,
+        columns=columns,
+        source=source,
+        warnings=warnings,
+        index_col=_default_index_col(columns),
+    )
 
 
-def make_demo_dataset(path: str, n: int = 720, seed: int = 20261204) -> pd.DataFrame:
+def demo_frame(n: int = 720, seed: int = 20261204) -> pd.DataFrame:
     """生成一份结构上足够典型的演示数据（含时间/类别/多量级数值/污染点）。
 
-    真实数据到手后这个函数就不再是主路径，只是开发和答辩时的备用样例。
+    纯函数，不落盘；真实数据到手后它只是开发和答辩时的备用样例。
     """
     rng = np.random.default_rng(seed)
     dates = pd.date_range("2023-01-01", periods=n, freq="D")
@@ -423,6 +489,12 @@ def make_demo_dataset(path: str, n: int = 720, seed: int = 20261204) -> pd.DataF
     df.loc[bad, "销售额"] = df.loc[bad, "销售额"] * rng.uniform(2.5, 4.0, len(bad))
     miss = rng.choice(n, 25, replace=False)
     df.loc[miss, "客单价"] = np.nan
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return df
+
+
+def make_demo_dataset(path: str, n: int = 720, seed: int = 20261204) -> pd.DataFrame:
+    """生成演示数据并写入 path（供「载入演示数据」与自检脚本使用）。"""
+    df = demo_frame(n=n, seed=seed)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     df.to_csv(path, index=False, encoding="utf-8-sig")
     return df

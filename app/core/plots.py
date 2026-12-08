@@ -5,16 +5,16 @@ import os
 
 os.environ.setdefault("QT_API", "PySide6")
 
-import platform
-
 import numpy as np
 import pandas as pd
 import matplotlib
 
 matplotlib.use("qtagg")
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 from scipy import stats as sps  # noqa: E402
+
+from . import stats as st  # noqa: E402
+from . import tvm  # noqa: E402
 
 # ---------- 统一视觉规范 ----------
 INK = "#1f2937"
@@ -78,8 +78,19 @@ def _tidy_dates(ax, n=6):
         lbl.set_fontsize(8.5)
 
 
-def new_canvas(fig: Figure) -> FigureCanvasQTAgg:
-    return FigureCanvasQTAgg(fig)
+def _corr_heatmap(ax, corr: pd.DataFrame, labels: list[str], rotation: float = 45, value_size: float = 7.5):
+    """相关矩阵热力图：总览页与对比页共用，避免两份网格/配色代码走样。"""
+    im = ax.imshow(corr.values, vmin=-1, vmax=1, cmap="RdBu_r")
+    ax.set_xticks(range(len(labels)), labels, rotation=rotation, ha="right", fontsize=8)
+    ax.set_yticks(range(len(labels)), labels, fontsize=8)
+    ax.grid(False)
+    for i in range(len(labels)):
+        for j in range(len(labels)):
+            v = corr.values[i, j]
+            if np.isfinite(v):
+                ax.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=value_size,
+                        color="white" if abs(v) > 0.6 else INK)
+    return im
 
 
 # ================= 总览 =================
@@ -110,17 +121,7 @@ def plot_overview(df: pd.DataFrame, kinds: dict, max_small: int = 6) -> Figure:
         _title(a2, "无类别列")
 
     if num:
-        corr = df[num].corr(numeric_only=True)
-        im = a3.imshow(corr.values, vmin=-1, vmax=1, cmap="RdBu_r")
-        a3.set_xticks(range(len(num)), num, rotation=40, ha="right", fontsize=8)
-        a3.set_yticks(range(len(num)), num, fontsize=8)
-        a3.grid(False)
-        for i in range(len(num)):
-            for j in range(len(num)):
-                v = corr.values[i, j]
-                if np.isfinite(v):
-                    a3.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=7.5,
-                             color="white" if abs(v) > 0.6 else INK)
+        im = _corr_heatmap(a3, df[num].corr(numeric_only=True), num, rotation=40)
         f.colorbar(im, ax=a3, fraction=0.046, pad=0.03)
         _title(a3, "数值列相关矩阵")
     else:
@@ -168,7 +169,9 @@ def plot_distribution(s: pd.Series, col: str, bounds: tuple[float, float] | None
     v = s.dropna()
     a1.hist(v, bins=min(60, max(12, int(np.sqrt(len(v))))), color=PALETTE[0], alpha=0.75, density=True)
     try:
-        v.astype(float).plot.kde(ax=a1, color=PALETTE[1], lw=1.8, grid=False)
+        # KDE 随样本量增长很快；超过 5000 点时抽样画形状，视觉上无差别
+        sample = v if len(v) <= 5000 else v.sample(5000, random_state=0)
+        sample.astype(float).plot.kde(ax=a1, color=PALETTE[1], lw=1.8, grid=False)
     except Exception:
         pass
     if bounds and np.isfinite(bounds[0]):
@@ -184,6 +187,81 @@ def plot_distribution(s: pd.Series, col: str, bounds: tuple[float, float] | None
         b.set(facecolor="#eff6ff", edgecolor=PALETTE[0])
     for m in bp["medians"]:
         m.set(color=PALETTE[1], lw=2)
+    a2.set_xticks([])
+    _title(a2, "箱线图")
+    return f
+
+
+def plot_value_counts(s: pd.Series, col: str, bounds: tuple[float, float] | None = None) -> Figure:
+    """离散列：按取值画频数条形图，异常判据用虚线标在对应取值位置。"""
+    counts = s.dropna().value_counts().sort_index()
+    f, a = _fig(9.2, 3.8)
+    if counts.empty:
+        a.text(0.5, 0.5, "无有效数据", ha="center", va="center", transform=a.transAxes, color=MUTED)
+        return f
+    xs = np.arange(len(counts))
+    vals = counts.to_numpy(float)
+    bad = np.zeros(len(counts), dtype=bool)
+    if bounds is not None and np.isfinite(bounds[0]):
+        index = counts.index.to_numpy(float)
+        bad = (index < bounds[0]) | (index > bounds[1])
+    colors = [PALETTE[5] if flag else PALETTE[0] for flag in bad]
+    a.bar(xs, vals, color=colors, alpha=0.85, width=0.72)
+    for i, v in enumerate(vals):
+        a.text(i, v, f"{int(v):,}", ha="center", va="bottom", fontsize=8, color=INK)
+    a.set_xticks(xs, [f"{v:g}" for v in counts.index])
+    a.set_ylabel("记录数")
+    a.set_ylim(0, max(vals.max() * 1.15, 1) if len(vals) else 1)
+    if bounds is not None and np.isfinite(bounds[0]):
+        index = counts.index.to_numpy(float)
+        for bound in bounds:
+            pos = np.searchsorted(index, float(bound)) - 0.5
+            a.axvline(pos, color=PALETTE[5], ls="--", lw=1.2)
+        n_out = int(vals[bad].sum()) if len(vals) else 0
+        sub = f"{len(counts)} 种取值，共 {int(vals.sum()):,} 个非空；判据外 {n_out} 个（红色）"
+    else:
+        sub = f"{len(counts)} 种取值，共 {int(vals.sum()):,} 个非空"
+    _title(a, f"取值频数：{col}", sub)
+    return f
+
+
+def plot_discrete_sequence(x: pd.Series, s: pd.Series, col: str, is_time: bool,
+                           outliers: pd.Series | None = None) -> Figure:
+    """离散列：按行序/时间看取值如何跳动（加轻微抖动避免点重叠），右侧配箱线图。"""
+    frame = pd.DataFrame({"x": x, "y": s}).dropna()
+    f, axes = _fig(9.2, 4.2, 1, 2, width_ratios=[2.6, 1])
+    a1, a2 = axes
+    if frame.empty:
+        a1.text(0.5, 0.5, "无有效数据", ha="center", va="center", transform=a1.transAxes, color=MUTED)
+        a2.axis("off")
+        return f
+    xs = pd.to_datetime(frame["x"]) if is_time else frame["x"]
+    ys = pd.to_numeric(frame["y"], errors="coerce")
+    jitter = pd.Series(((np.arange(len(frame)) % 5) - 2) * 0.06, index=frame.index)
+    if outliers is not None:
+        mask = outliers.reindex(frame.index).fillna(False).astype(bool)
+    else:
+        mask = pd.Series(False, index=frame.index)
+    a1.scatter(xs[~mask], ys[~mask] + jitter[~mask], s=14, color=PALETTE[0], alpha=0.55,
+               edgecolor="white", linewidth=0.3)
+    if bool(mask.any()):
+        a1.scatter(xs[mask], ys[mask] + jitter[mask], s=26, color=PALETTE[5], zorder=5, label="异常点")
+        a1.legend(fontsize=8, loc="upper left")
+    ticks = sorted(pd.unique(ys.dropna()))
+    if ticks:
+        a1.set_yticks(ticks)
+        a1.set_ylim(min(ticks) - 0.9, max(ticks) + 0.9)
+    a1.set_ylabel(col)
+    _title(a1, "按行序的取值（抖动显示）", "离散列没有连续趋势，看点在哪些取值上聚集与跳变")
+    if is_time:
+        _tidy_dates(a1)
+
+    bp = a2.boxplot(ys.dropna(), vert=True, patch_artist=True, widths=0.45,
+                    flierprops={"marker": "o", "ms": 4, "mfc": PALETTE[5], "mec": PALETTE[5]})
+    for box in bp["boxes"]:
+        box.set(facecolor="#eff6ff", edgecolor=PALETTE[0])
+    for median in bp["medians"]:
+        median.set(color=PALETTE[1], lw=2)
     a2.set_xticks([])
     _title(a2, "箱线图")
     return f
@@ -206,6 +284,7 @@ def plot_range_profile(s: pd.Series, col: str) -> Figure:
 
 # ================= 对比分析 =================
 def plot_group_compare(df: pd.DataFrame, col: str, by: str, kind: str = "box") -> Figure:
+    df = df[df[by].notna()]
     groups = sorted(df[by].astype(str).unique())[:12]
     data = [pd.to_numeric(df.loc[df[by].astype(str) == g, col], errors="coerce").dropna().values for g in groups]
     f, a = _fig(9.2, 4.6)
@@ -239,7 +318,7 @@ def plot_column_compare(df: pd.DataFrame, cols: list[str], x: pd.Series | None, 
     for i, c in enumerate(cols[:8]):
         s = pd.to_numeric(df[c], errors="coerce")
         a1.plot(xs, s, lw=1.4, color=PALETTE[i % len(PALETTE)], label=c)
-        a2.plot(xs, _normalize(s, how), lw=1.4, color=PALETTE[i % len(PALETTE)], label=c)
+        a2.plot(xs, st.normalize(s, how), lw=1.4, color=PALETTE[i % len(PALETTE)], label=c)
     a1.legend(fontsize=8, ncols=min(len(cols), 4), loc="upper left", framealpha=0.92, edgecolor=GRID)
     _title(a1, "原始量级对比", "量级差异大时看不出结构")
     _title(a2, f"归一化后对比（{how}）", "把不同量纲放到同一尺度上比较形态")
@@ -249,15 +328,7 @@ def plot_column_compare(df: pd.DataFrame, cols: list[str], x: pd.Series | None, 
         _tidy_dates(a2)
 
     sub = df[cols].apply(pd.to_numeric, errors="coerce")
-    corr = sub.corr()
-    im = a3.imshow(corr.values, vmin=-1, vmax=1, cmap="RdBu_r")
-    a3.set_xticks(range(len(cols)), cols, rotation=45, ha="right", fontsize=8)
-    a3.set_yticks(range(len(cols)), cols, fontsize=8)
-    a3.grid(False)
-    for i in range(len(cols)):
-        for j in range(len(cols)):
-            a3.text(j, i, f"{corr.values[i, j]:.2f}", ha="center", va="center", fontsize=7,
-                    color="white" if abs(corr.values[i, j]) > 0.6 else INK)
+    _corr_heatmap(a3, sub.corr(), cols)
     _title(a3, "相关矩阵")
     return f
 
@@ -271,7 +342,11 @@ def plot_period_compare(pc: pd.DataFrame, col: str, mode: str) -> Figure:
     _title(a1, f"时间聚合与{mode}")
     a1.legend(fontsize=8, framealpha=0.92, edgecolor=GRID)
     colors = [PALETTE[2] if (r or 0) >= 0 else PALETTE[5] for r in pc["变化率"].fillna(0)]
-    a2.bar(p, pc["变化率"] * 100, color=colors, alpha=0.85)
+    # 日频数据可能上千个柱子，逐根绘制会慢到几秒；点数多时改用折线
+    if len(pc) > 500:
+        a2.plot(p, pc["变化率"] * 100, color=PALETTE[3], lw=1.0)
+    else:
+        a2.bar(p, pc["变化率"] * 100, color=colors, alpha=0.85)
     a2.axhline(0, color=INK, lw=0.8)
     a2.set_ylabel("变化率 (%)")
     _title(a2, f"{mode}变化率")
@@ -510,10 +585,8 @@ def plot_loan_schedule(schedule: pd.DataFrame, title: str) -> Figure:
 
 
 def plot_npv_curve(cf, r_lo: float, r_hi: float, irr_value) -> Figure:
-    from ..core import tvm as _tvm
-
     rs = np.linspace(r_lo, r_hi, 300)
-    vals = [_tvm.npv(cf, float(r)) for r in rs]
+    vals = [tvm.npv(cf, float(r)) for r in rs]
     f, a = _fig(6.8, 4.4)
     a.plot(rs * 100, vals, color=PALETTE[0], lw=2)
     a.axhline(0, color=INK, lw=0.9)
@@ -629,11 +702,3 @@ def restyle_figure(fig, dark: bool) -> None:
             frame.set_edgecolor(pal["grid"])
             for txt in leg.get_texts():
                 txt.set_color(pal["fg"])
-
-
-def _normalize(s: pd.Series, how: str) -> pd.Series:
-    if how == "z-score":
-        sd = s.std(ddof=1)
-        return (s - s.mean()) / sd if sd else s * 0
-    rng = s.max() - s.min()
-    return (s - s.min()) / rng if rng else s * 0

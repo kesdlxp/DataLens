@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import sys
 
+import _support  # noqa: F401,E402  Windows 控制台切 UTF-8，避免打印 ✓ 等符号时崩溃
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MPLBACKEND", "agg")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -130,6 +132,14 @@ def main() -> int:
         problems.append("派生对话框确定后未生成新列")
     new = win.ds
     print(f"[派生] 现有 {new.df.shape[1]} 列，其中派生列 {sum('·' in c for c in new.names)} 个")
+    # 换数据集会清空其他页签的旧图（避免把上一份数据的图当成本次结果），这里重新生成
+    win.tabs.setCurrentIndex(0)
+    win.overview._preview()
+    win.tabs.setCurrentIndex(1)
+    win.observer.refresh()
+    win.tabs.setCurrentIndex(2)
+    win.comparator.refresh()
+    app.processEvents()
     win.tabs.setCurrentIndex(3)
     win.modeler.y.load_specific(new, list(new.numeric_cols), prefer="涨跌幅(%)")
     win.modeler.vars.load(new, exclude="涨跌幅(%)")

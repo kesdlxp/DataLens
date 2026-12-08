@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 import sys
 
+import _support  # noqa: F401,E402  Windows 控制台切 UTF-8，避免打印 ✓ 等符号时崩溃
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MPLBACKEND", "agg")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -16,8 +18,6 @@ sys.path.insert(0, ROOT)
 
 from PySide6.QtCore import QItemSelectionModel, QTimer  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
-    QAbstractItemView,
-    QDialog,
     QDialogButtonBox,
     QFileDialog,
     QListWidget,
@@ -106,7 +106,6 @@ def main() -> int:
         print(f"[文件框] 已加载 {win.ds.shape_text}，来源={os.path.basename(win.ds.source)}")
 
     # 2) 目录选择框：选上证A股文件夹
-    before = win.ds
     dlg2 = win._directory_dialog(SAMPLES)
     accept_with(dlg2, ASHARE)
     win.open_folder(dialog=dlg2)
