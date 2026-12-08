@@ -921,10 +921,25 @@ class MainWindow(QMainWindow):
 
         旧行为是写到数据文件旁边——那会污染数据目录（实测把 5 个 PNG
         写进了 data/samples/ 并被提交进仓库），数据不可变的原则也被破坏。
+        打包版若被放进只读位置（如 C:\\Program Files），回退到用户目录，
+        否则导出会在安装后才第一次失败。
         """
-        d = os.path.join(self._app_root(), "exports")
-        os.makedirs(d, exist_ok=True)
-        return d
+        candidates = [os.path.join(self._app_root(), "exports")]
+        if sys.platform == "win32":
+            local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+            candidates.append(os.path.join(local, "DataLens", "exports"))
+        candidates.append(os.path.join(os.path.expanduser("~"), "Documents", "DataLens导出"))
+        for d in candidates:
+            try:
+                os.makedirs(d, exist_ok=True)
+                probe = os.path.join(d, ".writeable")
+                with open(probe, "w", encoding="utf-8") as fh:
+                    fh.write("1")
+                os.remove(probe)
+                return d
+            except OSError:
+                continue
+        return os.getcwd()
 
     def export_charts(self):
         if self.ds is None:
