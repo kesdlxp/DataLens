@@ -30,6 +30,43 @@ def _plot_area_type():
     return PlotArea
 
 
+def install_crash_hook(app) -> None:
+    """未捕获异常必须留下痕迹。
+
+    --windowed 打包后没有控制台，异常会静默消失，用户只会以为"软件打不开"。
+    这里把完整 traceback 写到可写目录并弹窗告知路径。
+    """
+    import traceback
+
+    from .core import paths
+
+    def hook(kind, value, tb):
+        text = "".join(traceback.format_exception(kind, value, tb))
+        head = (f"DataLens 遇到未处理的错误\n\n{kind.__name__}: {value}\n\n"
+                f"Python: {sys.version.split()[0]}\n"
+                f"冻结环境: {bool(getattr(sys, 'frozen', False))}\n"
+                f"程序目录: {paths.app_root()}\n\n完整堆栈：\n{text}")
+        path = paths.write_crash_log(head)
+        # 只有打包版才弹窗：源码运行有控制台可看，CI 里弹模态框会直接卡死流程。
+        if not getattr(sys, "frozen", False):
+            print(head, file=sys.stderr)
+            return
+        try:
+            from PySide6.QtWidgets import QMessageBox
+
+            box = QMessageBox()
+            box.setIcon(QMessageBox.Critical)
+            box.setWindowTitle("DataLens 出错了")
+            box.setText(f"{kind.__name__}: {value}")
+            box.setInformativeText(f"详细堆栈已保存到：\n{path or '（日志写入失败，请查看控制台）'}")
+            box.setDetailedText(text)
+            box.exec()
+        except Exception:
+            print(head, file=sys.stderr)
+
+    sys.excepthook = hook
+
+
 def selfcheck(win) -> int:
     """在真实运行环境里跑一遍关键链路，供打包产物自证可用。
 
@@ -71,9 +108,32 @@ def selfcheck(win) -> int:
     case("导出目录可写", lambda: win._chart_export_dir())
 
     bad = [n for n, s in results if s.startswith("FAIL")]
+    lines = [f"{'✓' if not s.startswith('FAIL') else '✗'} {n}　{s}" for n, s in results]
+    verdict = f"{len(results) - len(bad)}/{len(results)} 通过"
     for name, status in results:
         print(f"  {'✓' if not status.startswith('FAIL') else '✗'} {name:<12} {status}")
-    print(f"自检结果：{len(results) - len(bad)}/{len(results)} 通过")
+    print(f"自检结果：{verdict}")
+
+    # --windowed 的 Windows 产物没有控制台，stdout 会被丢弃；
+    # 再写一份报告文件，CI 与用户都能看到具体是哪一项挂了。
+    try:
+        import platform
+        from datetime import datetime
+
+        from .core import paths
+
+        d = paths.writable_dir("logs")
+        report = os.path.join(d, f"自检报告_{datetime.now():%Y%m%d_%H%M%S}.txt")
+        with open(report, "w", encoding="utf-8") as fh:
+            fh.write(f"DataLens 自检报告　{datetime.now():%Y-%m-%d %H:%M:%S}\n")
+            fh.write(f"平台：{platform.platform()}　冻结：{bool(getattr(sys, 'frozen', False))}\n")
+            fh.write(f"程序目录：{paths.app_root()}\n\n")
+            fh.write("\n".join(lines))
+            fh.write(f"\n\n结论：{verdict}\n")
+        print(f"报告已写入：{report}")
+    except Exception as e:
+        print(f"报告写入失败：{type(e).__name__}: {e}")
+
     return 1 if bad else 0
 
 
@@ -84,6 +144,7 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     app.setApplicationName("DataLens")
+    install_crash_hook(app)
     # Fusion 是 Qt 自带的自绘风格：不调用系统原生控件，Win/Mac/Linux 上长得一模一样，
     # 也让下面的样式表能真正生效（原生风格会忽略大部分 QSS 子控件）。
     app.setStyle("Fusion")

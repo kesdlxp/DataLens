@@ -1,0 +1,15 @@
+DataLens 自检报告　2026-12-08 11:18:32
+平台：macOS-15.3.1-arm64-arm-64bit-Mach-O　冻结：False
+程序目录：/Users/kesd/Desktop/Qcoder/data-lens
+
+✓ 数据已加载　OK　720 行 × 9 列
+✓ 列类型推断　OK　数值 5 列，类别 3 列
+✓ 异常检测　OK　10 个命中
+✓ 回归搜索　OK　3 个候选方程
+✓ 单利公式　OK　100×10%×1 = 110
+✓ EAR 公式　OK　半年复利 5% → 5.0625%
+✓ 连续复利极限　OK　频数 m→∞
+✓ 图表渲染　OK　6 张画布已渲染
+✓ 导出目录可写　OK　/Users/kesd/Desktop/Qcoder/data-lens/exports
+
+结论：9/9 通过

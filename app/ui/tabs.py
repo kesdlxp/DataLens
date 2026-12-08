@@ -667,7 +667,8 @@ class ModelerTab(BaseTab):
         sw = QVBoxLayout(step_wrap)
         sw.setContentsMargins(0, 0, 0, 0)
         sw.addWidget(self.step_table)
-        sw.addWidget(HLabel("逐步选择按 BIC 决定是否引入新自变量；BIC 比 R² 更惩罚复杂度，能挡掉伪相关。"))
+        self.step_note = HLabel("逐步选择按 BIC 决定是否引入新自变量；BIC 比 R² 更惩罚复杂度，能挡掉伪相关。")
+        sw.addWidget(self.step_note)
         sub.addTab(self.corr_table, "单变量相关性")
         sub.addTab(step_wrap, "逐步回归")
         mid.addWidget(sub)
@@ -870,6 +871,14 @@ class ModelerTab(BaseTab):
                 for i, s in enumerate(steps)
             )
             fill_table(self.step_table, st_tbl)
+            binary_target = mdl.binary_target(self.ds, self.y.currentText()) is not None
+            self.step_note.setText(
+                ("本表是<b>线性概率模型（OLS）</b>的 BIC 逐步选择，只用来看变量引入的先后顺序。"
+                 "因变量是二分类，最终建模请用上方的 Logistic 方程——OLS 的预测值可能落在 [0,1] 之外，"
+                 "且这里的 BIC 与 Logistic 的 AIC 口径不同，不能横向比较。")
+                if binary_target else
+                "逐步选择按 BIC 决定是否引入新自变量；BIC 比 R² 更惩罚复杂度，能挡掉伪相关。"
+            )
         else:
             fill_table(self.step_table, pd.DataFrame())
 

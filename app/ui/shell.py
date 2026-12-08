@@ -468,9 +468,9 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _resource_root() -> str:
         """随包资源的根目录：冻结环境用 PyInstaller 的 _MEIPASS，源码运行用项目根。"""
-        if getattr(sys, "frozen", False):
-            return getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
-        return MainWindow._app_root()
+        from ..core import paths
+
+        return paths.resource_root()
 
     def _demo_path(self) -> str:
         """演示数据路径：优先随包资源；缺失时落到可写目录再生成。
@@ -478,22 +478,12 @@ class MainWindow(QMainWindow):
         旧实现从 __file__ 往上推目录，在打包版里会指向 bundle 内部——
         只读安装位置上直接写失败。
         """
+        from ..core import paths
+
         bundled = os.path.join(self._resource_root(), "data", "demo_sales.csv")
         if os.path.exists(bundled):
             return bundled
-        roots = [os.path.join(self._app_root(), "data"),
-                 os.path.join(os.path.dirname(self._chart_export_dir()), "data")]
-        for d in roots:
-            try:
-                os.makedirs(d, exist_ok=True)
-                probe = os.path.join(d, ".writeable")
-                with open(probe, "w", encoding="utf-8") as fh:
-                    fh.write("1")
-                os.remove(probe)
-                return os.path.join(d, "demo_sales.csv")
-            except OSError:
-                continue
-        return os.path.join(os.path.expanduser("~"), "demo_sales.csv")
+        return os.path.join(paths.writable_dir("data"), "demo_sales.csv")
 
     def load_demo(self):
         path = self._demo_path()
@@ -940,35 +930,20 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _app_root() -> str:
-        """可执行文件/项目根目录：打包后落在 exe 旁边，源码运行时落在仓库根目录。"""
-        if getattr(sys, "frozen", False):
-            return os.path.dirname(sys.executable)
-        return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from ..core import paths
+
+        return paths.app_root()
 
     def _chart_export_dir(self) -> str:
-        """导出落点统一为项目下的 exports/。
+        """导出落点：安装目录下的 exports/，只读安装位置自动回退到用户目录。
 
         旧行为是写到数据文件旁边——那会污染数据目录（实测把 5 个 PNG
         写进了 data/samples/ 并被提交进仓库），数据不可变的原则也被破坏。
-        打包版若被放进只读位置（如 C:\\Program Files），回退到用户目录，
-        否则导出会在安装后才第一次失败。
+        落点策略统一在 core/paths.py，崩溃日志与自检报告共用同一套规则。
         """
-        candidates = [os.path.join(self._app_root(), "exports")]
-        if sys.platform == "win32":
-            local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-            candidates.append(os.path.join(local, "DataLens", "exports"))
-        candidates.append(os.path.join(os.path.expanduser("~"), "Documents", "DataLens导出"))
-        for d in candidates:
-            try:
-                os.makedirs(d, exist_ok=True)
-                probe = os.path.join(d, ".writeable")
-                with open(probe, "w", encoding="utf-8") as fh:
-                    fh.write("1")
-                os.remove(probe)
-                return d
-            except OSError:
-                continue
-        return os.getcwd()
+        from ..core import paths
+
+        return paths.writable_dir("exports")
 
     def export_charts(self):
         if self.ds is None:
