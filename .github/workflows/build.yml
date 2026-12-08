@@ -1,4 +1,4 @@
-name: 打包 Windows / macOS 可执行文件
+name: 打包可执行文件（Windows 为正式交付，macOS 附带）
 
 on:
   workflow_dispatch:

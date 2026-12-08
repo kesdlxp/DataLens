@@ -36,17 +36,22 @@ CI 在打包前执行一段内联检查（不依赖仓库外的脚本）：加�
 
 ## 打包成独立软件
 
-```bash
-pyinstaller --noconfirm --windowed --name DataLens \
-  --collect-all matplotlib --collect-all PySide6 \
-  --collect-data pandas --collect-data sklearn \
-  --add-data data/demo_sales.csv:data \
+**正式交付以 Windows 为准**，macOS 产物只作开发期附带验证。
+
+Windows（cmd 或 PowerShell，需先 `pip install -r requirements.txt`）：
+
+```bat
+pyinstaller --noconfirm --windowed --name DataLens ^
+  --collect-all matplotlib --collect-all PySide6 ^
+  --collect-data pandas --collect-data sklearn ^
+  --add-data "data/demo_sales.csv;data" ^
   run_data_lens.py
 ```
 
-注意是 `--collect-data`，不是 `--collect-subdata`——后者不存在，写错的命令在参数解析阶段就退出，根本到不了打包那一步（这个错在 README 和 CI 里存了很久，实际从未成功打包过）。
+得到 `dist\DataLens\DataLens.exe`；同目录的 `_internal\` 是依赖，必须与 exe 一起打包分发。
+注意是 `--collect-data`，不是 `--collect-subdata`——后者不存在，写错的命令在参数解析阶段就退出，根本到不了打包那一步（这个错曾在 README 与 CI 里同时存在，实际从未成功打包过）。
 
-Windows 得到 `dist\DataLens\DataLens.exe`，macOS 得到 `dist\DataLens\DataLens`；同目录下的 `_internal/` 是依赖，必须一起拷走。
+macOS 用同样参数执行即可，产物为 `dist/DataLens/DataLens`（未签名，他人首次打开需右键"打开"或 `xattr -d com.apple.quarantine`）。
 
 CI 打完包会执行 `DataLens --selfcheck`：**让产物自己跑一遍关键链路**——加载演示数据、列类型推断、异常检测命中数、回归搜索、三个货币时间价值公式（单利 100×10%×1=110、半年复利 5% 的 EAR=5.0625%、连续复利等于频数极限）、四个分析页真实渲染出画布、导出目录可写。任一项失败就不算打包成功。源码测试全绿不代表冻结环境可用：资源路径、matplotlib 后端、Qt 插件这类问题只在产物里才暴露。
 
