@@ -32,6 +32,7 @@ from ..core import models as mdl
 from ..core import plots as plt_
 from ..core import stats as st
 from ..core.io import KIND_BOOLEAN, KIND_CATEGORY, KIND_DATETIME, KIND_NUMERIC
+from .validate import has_data, need
 from .widgets import Card, ColumnCombo, HLabel, MultiColumnList, PlotArea, section
 
 
@@ -391,9 +392,12 @@ class ObserverTab(BaseTab):
         self.dist_plot.clear()
 
     def refresh(self):
-        if self.ds is None or not self.col.currentText():
+        if not has_data(self, self.ds, "变化·范围·异常分析"):
             return
         col = self.col.currentText()
+        if not need(self, bool(col), "请先在「变量」下拉里选择要分析的数值列。"):
+            self._clear_view()
+            return
         view = self._view()
         QApplication.setOverrideCursor(Qt.WaitCursor)
         self.begin_busy("正在计算异常值并绘图…")
@@ -592,13 +596,25 @@ class ComparatorTab(BaseTab):
         self.plot.clear()
         self.test_lbl.setText("选择参数后点「对比」生成结果。")
 
+    def _invalidate_view(self):
+        """输入不全而拒绝执行时，把上一次的结果清掉。
+
+        留着过期图更危险：用户会以为它反映的是刚改过的设置。
+        """
+        self.plot.clear()
+        fill_table(self.table, None)
+        self.test_lbl.setText("当前设置不完整，未生成新结果。")
+
     def refresh(self):
-        if self.ds is None:
+        if not has_data(self, self.ds, "对比分析"):
             return
         m = self._mode()
         if m == "group":
             col, by = self.ycol.currentText(), self.bycol.currentText()
-            if not col or not by:
+            if not need(self, bool(col) and bool(by),
+                        "分组对比需要同时选择「指标」（数值列）和「分组依据」（类别列）。"
+                        + ("" if self.ds.category_cols else " 当前数据没有可用作分组的类别列。")):
+                self._invalidate_view()
                 return
             kind = {"箱线图": "box", "小提琴图": "violin", "均值±标准差": "bar"}[self.kind.currentText()]
             self.begin_busy("正在生成分组对比图…")
@@ -633,8 +649,10 @@ class ComparatorTab(BaseTab):
                 )
         elif m == "columns":
             cols = self.colsel.selected()
-            if len(cols) < 2:
-                self.test_lbl.setText("至少勾选两列才能对比。")
+            if not need(self, len(cols) >= 2,
+                        "多列对比至少勾选两列，当前只勾选了 "
+                        f"{len(cols)} 列。"):
+                self._invalidate_view()
                 return
             xname = self.xcol2.currentText()
             x = self.ds.df[xname] if xname else None
@@ -651,8 +669,11 @@ class ComparatorTab(BaseTab):
             )
         else:
             col, tc = self.ycol2.currentText(), self.timecol.currentText()
-            if not col or not tc:
-                self.test_lbl.setText("时间段对比需要一列时间和一列数值指标。")
+            if not need(self, bool(col) and bool(tc),
+                        "时间段对比需要选择一列时间列和一列数值指标。"
+                        + ("" if self.ds.datetime_cols else " 当前数据没有识别出时间列，"
+                           "可在左侧变量树右键该列改为「时间」类型。")):
+                self._invalidate_view()
                 return
             freq = self.freq.currentText().split()[0]
             mode = self.periodmode.currentText()
@@ -817,7 +838,9 @@ class ModelerTab(BaseTab):
 
     def _auto_check(self, y: str | None):
         """默认勾选与因变量相关度最高的几个数值列；算不出来就取前 4 个数值列。"""
-        if not y or self.ds is None:
+        if not has_data(self, self.ds, "回归建模"):
+            return
+        if not need(self, bool(y), "请先选择因变量 y。"):
             return
         numeric = [c for c in self.ds.numeric_cols if c != y and c in self.ds.model_pool]
         names: list[str] = []
@@ -852,13 +875,16 @@ class ModelerTab(BaseTab):
 
     def refresh(self):
         """同步搜索：自检脚本、记事本式调用走这里，保证调用返回时结果已就绪。"""
-        if self.ds is None:
+        if not has_data(self, self.ds, "回归建模"):
             return
         y = self.y.currentText()
         xs = self.vars.selected()
-        if not y or not xs:
+        if not need(self, bool(y), "请先选择因变量 y。"):
+            return
+        if not need(self, len(xs) > 0,
+                    "自变量一个都没勾选，无法建模。请在左下「自变量池」勾选至少一列，"
+                    "或点「全选」。"):
             self._clear_results()
-            self.explain.emit("请指定一个因变量，并至少勾选一个自变量。")
             return
         self._search_token += 1
         self.explain.emit("正在搜索候选方程…（变量多时约需几秒）")
@@ -874,16 +900,18 @@ class ModelerTab(BaseTab):
 
     def _start_search(self):
         """按钮入口：方程搜索放到后台线程，界面不再整段卡住。"""
-        if self.ds is None:
+        if not has_data(self, self.ds, "回归建模"):
             return
         if self._worker is not None and self._worker.isRunning():
             self.explain.emit("上一个搜索仍在进行，请稍候…")
             return
         y = self.y.currentText()
         xs = self.vars.selected()
-        if not y or not xs:
+        if not need(self, bool(y), "请先选择因变量 y，再生成关系方程。"):
+            return
+        if not need(self, len(xs) > 0,
+                    "没有勾选任何自变量，无法建模。请在「自变量池」勾选至少一列，或点「全选」。"):
             self._clear_results()
-            self.explain.emit("请指定一个因变量，并至少勾选一个自变量。")
             return
         self._search_token += 1
         self._clear_results()

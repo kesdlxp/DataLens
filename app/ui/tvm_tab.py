@@ -31,6 +31,7 @@ from ..core import plots as plt_
 from ..core import tvm
 from ..core.io import KIND_CATEGORY, KIND_NUMERIC
 from .tabs import fill_table
+from .validate import has_data, need, popup
 from .widgets import Card, ColumnCombo, HLabel, PlotArea
 
 FREQS = [("按月 12", 12.0), ("按季 4", 4.0), ("按半年 2", 2.0), ("按年 1", 1.0),
@@ -243,11 +244,29 @@ class TvmTab(QWidget):
         for w in (self.l_extra_k, self.l_extra_v, self.l_repricing):
             w.setEnabled(annuity)
 
+    def _invalidate(self, which: str) -> None:
+        """拒绝执行时清掉对应面板的过期结果，避免旧图被当成新设置的结果。"""
+        areas = {"loan": (self.l_plot, self.l_table),
+                 "cf": (self.cf_plot1, self.cf_table),
+                 "returns": (self.p_plot, self.p_table)}
+        plot, table = areas.get(which, (None, None))
+        if plot is not None:
+            plot.clear()
+            fill_table(table, None)
+
     def _run_loan(self):
         B = self.l_b.value()
         r = self.l_r.value() / 100
         n = self.l_n.value()
         mode = self.l_mode.currentText()
+        if not need(self, B > 0, "贷款本金必须大于 0，当前填的是 " + f"{B:,.2f}。"):
+            self._invalidate("loan")
+            return
+        if not need(self, n >= 2, "期数至少为 2 才能生成还款计划，当前填的是 " + f"{n}。"):
+            self._invalidate("loan")
+            return
+        if not need(self, r > -1, "年利率不能低于 −100%，当前填的是 " + f"{r:.2%}。"):
+            return
         kw = {}
         k = self.l_extra_k.value()
         if k > 0 and mode == "等额本息":
@@ -257,7 +276,7 @@ class TvmTab(QWidget):
         try:
             rep = tvm.loan_report(B, r, n, mode, **kw)
         except Exception as e:
-            self.note(f"计算失败：{e}")
+            popup(self, "计算失败", f"{mode} 计划生成失败：{e}")
             return
         sc = rep["schedule"]
         fill_table(self.l_table, sc.round(2))
@@ -342,10 +361,11 @@ class TvmTab(QWidget):
         try:
             cf = [float(x) for x in self.cf_input.text().replace("，", ",").split(",") if x.strip()]
         except ValueError:
-            self.note("现金流请用逗号分隔的数字。")
+            need(self, False, "现金流必须是逗号分隔的数字，例如：-1000, 500, 500, 500。")
+            self._invalidate("cf")
             return
-        if len(cf) < 2:
-            self.note("至少需要第 0 期和一期现金流。")
+        if not need(self, len(cf) >= 2, "至少要两期现金流：第 0 期（投资，通常为负）加至少一期收益。"):
+            self._invalidate("cf")
             return
         r = self.cf_rate.value() / 100
         m = float(self.cf_m.currentData())
@@ -438,17 +458,19 @@ class TvmTab(QWidget):
         self.p_entity.setEnabled(bool(values))
 
     def _run_returns(self):
-        if self.ds is None:
-            self.note("请先在①数据总览或工具栏加载数据。")
+        if not has_data(self, self.ds, "资产收益率计算"):
             return
         col = self.p_col.currentText()
+        if not need(self, bool(col), "请先选择一列价格（数值列）。"):
+            return
         gname = self.p_group.currentText()
         entity = self.p_entity.currentText() if gname else ""
         df = self.ds.df
         if gname and entity:
             df = df[df[gname].astype(str) == entity]
         elif gname:
-            self.note("分组列没有可用取值，无法按实体计算收益率。")
+            need(self, False, f"分组列「{gname}」没有可用取值，无法按实体计算收益率。"
+                              "可把分组改回「不分组」再试。")
             return
         # 收益率必须按时间顺序算；合并后的面板若不排序，滞后会跨行乱序
         if self.ds.index_col and self.ds.index_col in df.columns:
@@ -458,12 +480,14 @@ class TvmTab(QWidget):
         if prices.empty or (prices <= 0).any():
             self.p_plot.clear()
             fill_table(self.p_table, None)
-            self.note(f"列「{col}」含有 0 或负数，不能当作价格取对数；请换一列（如收盘价）。")
+            need(self, False, f"列「{col}」含有 0 或负数，不能当作价格取对数。"
+                              "请换一列价格（如收盘价(元)），或先按条件筛选去掉非正值。")
+            self._invalidate("returns")
             return
         ppy = float(self.p_ppy.value())
         rep = tvm.returns_report(df, col, periods_per_year=ppy)
-        if not rep:
-            self.note(f"列「{col}」有效数值不足，无法计算收益率。")
+        if not need(self, bool(rep), f"列「{col}」有效数值少于 3 个，算不出收益率。"):
+            self._invalidate("returns")
             return
         scope = f"实体「{entity}」" if entity else "整表"
         self._begin_busy("正在生成收益率图…")

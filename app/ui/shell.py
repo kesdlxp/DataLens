@@ -47,6 +47,7 @@ from .edit_dialog import EditTableDialog
 from .filter_dialog import FilterDialog
 from .tabs import ComparatorTab, ModelerTab, ObserverTab, OverviewTab, fill_table
 from .tvm_tab import TvmTab
+from .validate import has_data, need, popup
 
 _ARROW_UP = "url(:/qt-project.org/styles/commonstyle/images/arrow-up-16.png)"
 _ARROW_DOWN = "url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png)"
@@ -431,8 +432,7 @@ class MainWindow(QMainWindow):
         self._log("导出日志", os.path.basename(path))
 
     def edit_data(self):
-        if self.ds is None:
-            self.statusBar().showMessage("请先加载数据")
+        if not has_data(self, self.ds, "该操作"):
             return
         dlg = EditTableDialog(self.ds, self)
         dlg.exec()
@@ -508,8 +508,7 @@ class MainWindow(QMainWindow):
 
     # ---------- 清洗与列类型 ----------
     def clean_data(self):
-        if self.ds is None:
-            self.statusBar().showMessage("请先加载数据")
+        if not has_data(self, self.ds, "该操作"):
             return
         dlg = CleanDialog(self.ds, self)
         if dlg.exec() == QDialog.Accepted and dlg.result_ds is not None:
@@ -614,8 +613,7 @@ class MainWindow(QMainWindow):
         tb.addWidget(btn)
 
     def filter_rows(self):
-        if self.ds is None:
-            self.statusBar().showMessage("请先加载数据")
+        if not has_data(self, self.ds, "该操作"):
             return
         dlg = FilterDialog(self.ds, self)
         if dlg.exec() == QDialog.Accepted and dlg.result_ds is not None:
@@ -624,8 +622,7 @@ class MainWindow(QMainWindow):
             self._log("条件筛选", f"{dlg.result_ds.shape_text}；{notes}")
 
     def save_project(self, path: str | None = None):
-        if self.ds is None:
-            self.statusBar().showMessage("请先加载数据")
+        if not has_data(self, self.ds, "该操作"):
             return
         if path is None:
             start = os.path.join(self._chart_export_dir(), "DataLens项目.datalens.json")
@@ -790,8 +787,7 @@ class MainWindow(QMainWindow):
 
     def derive_columns(self):
         """时序派生：把价格水平转成收益率/差分/滞后，供时间序列建模使用。"""
-        if self.ds is None:
-            self.statusBar().showMessage("请先加载数据")
+        if not has_data(self, self.ds, "该操作"):
             return
         dlg, apply_cb = self._derive_dialog()
         if dlg.exec() == QDialog.Accepted:
@@ -837,7 +833,9 @@ class MainWindow(QMainWindow):
             cols = [i.text() for i in base.selectedItems()]
             chosen = [k for k, cb in ops if cb.isChecked()]
             if not cols or not chosen:
-                self.statusBar().showMessage("至少选一列和一个派生方式")
+                need(self, False,
+                     "时序派生需要同时选择「基准数值列」和至少一种「派生方式」。"
+                     f"当前已选列 {len(cols)} 个、方式 {len(chosen)} 个。")
                 return False
             try:
                 before = self.ds.df.shape[1]
@@ -991,8 +989,7 @@ class MainWindow(QMainWindow):
         return paths.writable_dir("exports")
 
     def export_charts(self):
-        if self.ds is None:
-            self.statusBar().showMessage("请先加载数据")
+        if not has_data(self, self.ds, "该操作"):
             return
         out = os.path.join(self._chart_export_dir(), f"图表导出_{datetime.now():%m%d_%H%M%S}")
         os.makedirs(out, exist_ok=True)
@@ -1092,8 +1089,7 @@ figure {{ margin: 12px 0; }} img {{ max-width: 100%; border: 1px solid #e5e7eb; 
 
         path 为空时弹出保存框；传入路径则直接写入（自检脚本走这条路）。
         """
-        if self.ds is None:
-            self.statusBar().showMessage("请先加载数据")
+        if not has_data(self, self.ds, "该操作"):
             return
         if path is None:
             start = os.path.join(self._chart_export_dir(), "DataLens分析报告.html")
@@ -1125,8 +1121,7 @@ figure {{ margin: 12px 0; }} img {{ max-width: 100%; border: 1px solid #e5e7eb; 
 
     def export_pdf(self, path: str | None = None):
         """把同一份报告用 Qt 打印引擎输出为 PDF；图表以 QTextDocument 资源注册，不写临时文件。"""
-        if self.ds is None:
-            self.statusBar().showMessage("请先加载数据")
+        if not has_data(self, self.ds, "该操作"):
             return
         if path is None:
             start = os.path.join(self._chart_export_dir(), "DataLens分析报告.pdf")
