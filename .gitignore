@@ -13,3 +13,7 @@ docs/结构图.html
 # 导出产物与本地工具脚本，不进仓库
 exports/
 tools/
+
+# macOS 访达产生的垃圾文件
+.DS_Store
+**/.DS_Store
