@@ -16,7 +16,7 @@ jobs:
             exe: dist/DataLens/DataLens.exe
           - os: macos-latest
             artifact: DataLens-macos
-            exe: dist/DataLens/DataLens.app
+            exe: dist/DataLens/DataLens
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -64,7 +64,8 @@ jobs:
         run: |
           pyinstaller --noconfirm --windowed --name DataLens ^
             --collect-all matplotlib --collect-all PySide6 ^
-            --collect-subdata pandas --collect-subdata sklearn ^
+            --collect-data pandas --collect-data sklearn ^
+            --add-data "data/demo_sales.csv;data" ^
             run_data_lens.py
         shell: cmd
         if: matrix.os == 'windows-latest'
@@ -72,8 +73,22 @@ jobs:
         run: |
           pyinstaller --noconfirm --windowed --name DataLens \
             --collect-all matplotlib --collect-all PySide6 \
-            --collect-subdata pandas --collect-subdata sklearn \
+            --collect-data pandas --collect-data sklearn \
+            --add-data "data/demo_sales.csv:data" \
             run_data_lens.py
+        if: matrix.os == 'macos-latest'
+      # 关键一步：让打包出来的二进制自己跑一遍关键链路。
+      # 源码测试全绿不代表冻结环境可用（资源路径、matplotlib 后端、Qt 插件都可能只在产物里出问题）。
+      - name: 验证打包产物
+        run: .\dist\DataLens\DataLens.exe --selfcheck
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        if: matrix.os == 'windows-latest'
+      - name: 验证打包产物 (mac)
+        run: ./dist/DataLens/DataLens --selfcheck
+        env:
+          QT_QPA_PLATFORM: offscreen
         if: matrix.os == 'macos-latest'
       - uses: actions/upload-artifact@v4
         with:

@@ -465,9 +465,38 @@ class MainWindow(QMainWindow):
         if os.path.isdir(path):
             self.load_folder_path(path)
 
+    @staticmethod
+    def _resource_root() -> str:
+        """随包资源的根目录：冻结环境用 PyInstaller 的 _MEIPASS，源码运行用项目根。"""
+        if getattr(sys, "frozen", False):
+            return getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+        return MainWindow._app_root()
+
+    def _demo_path(self) -> str:
+        """演示数据路径：优先随包资源；缺失时落到可写目录再生成。
+
+        旧实现从 __file__ 往上推目录，在打包版里会指向 bundle 内部——
+        只读安装位置上直接写失败。
+        """
+        bundled = os.path.join(self._resource_root(), "data", "demo_sales.csv")
+        if os.path.exists(bundled):
+            return bundled
+        roots = [os.path.join(self._app_root(), "data"),
+                 os.path.join(os.path.dirname(self._chart_export_dir()), "data")]
+        for d in roots:
+            try:
+                os.makedirs(d, exist_ok=True)
+                probe = os.path.join(d, ".writeable")
+                with open(probe, "w", encoding="utf-8") as fh:
+                    fh.write("1")
+                os.remove(probe)
+                return os.path.join(d, "demo_sales.csv")
+            except OSError:
+                continue
+        return os.path.join(os.path.expanduser("~"), "demo_sales.csv")
+
     def load_demo(self):
-        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        path = os.path.join(os.path.dirname(here), "data", "demo_sales.csv")
+        path = self._demo_path()
         if not os.path.exists(path):
             dsio.make_demo_dataset(path)
         self.load_path(path)

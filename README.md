@@ -39,12 +39,25 @@ CI 在打包前执行一段内联检查（不依赖仓库外的脚本）：加�
 ```bash
 pyinstaller --noconfirm --windowed --name DataLens \
   --collect-all matplotlib --collect-all PySide6 \
-  --collect-subdata pandas --collect-subdata sklearn \
+  --collect-data pandas --collect-data sklearn \
+  --add-data data/demo_sales.csv:data \
   run_data_lens.py
 ```
 
-Windows 得到 `dist/DataLens/DataLens.exe`，macOS 得到 `dist/DataLens/DataLens.app`。
-`.github/workflows/build.yml` 里配好了双平台自动打包（需要把本目录作为独立仓库推到 GitHub，或在本地分别执行上面的命令）。
+注意是 `--collect-data`，不是 `--collect-subdata`——后者不存在，写错的命令在参数解析阶段就退出，根本到不了打包那一步（这个错在 README 和 CI 里存了很久，实际从未成功打包过）。
+
+Windows 得到 `dist\DataLens\DataLens.exe`，macOS 得到 `dist\DataLens\DataLens`；同目录下的 `_internal/` 是依赖，必须一起拷走。
+
+CI 打完包会执行 `DataLens --selfcheck`：**让产物自己跑一遍关键链路**——加载演示数据、列类型推断、异常检测命中数、回归搜索、三个货币时间价值公式（单利 100×10%×1=110、半年复利 5% 的 EAR=5.0625%、连续复利等于频数极限）、四个分析页真实渲染出画布、导出目录可写。任一项失败就不算打包成功。源码测试全绿不代表冻结环境可用：资源路径、matplotlib 后端、Qt 插件这类问题只在产物里才暴露。
+
+本地同样可以直接验：
+
+```bash
+./dist/DataLens/DataLens --selfcheck      # 验打包产物
+python3 run_data_lens.py --selfcheck      # 验源码
+```
+
+`.github/workflows/build.yml` 配好了双平台自动打包：打 tag（`git tag v0.1.0 && git push origin v0.1.0`）或在 Actions 页面点 "Run workflow"。产物在该次运行页底部的 Artifacts 下载；**不要把打包目录提交进仓库**（GitHub 单文件上限 100MB，实测 macOS 产物 842MB）。
 
 ## 功能与作业要求的对应
 
